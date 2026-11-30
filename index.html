@@ -128,7 +128,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
     </div>
     <div class="bar" id="barWrap"><div id="barFill"></div></div>
     <div class="tabs" id="tabs" hidden>
-      <button data-tab="map" class="on">Map</button><button data-tab="jobs">Jobs</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button>
+      <button data-tab="map" class="on">Map</button><button data-tab="jobs">Jobs</button><button data-tab="clients">Clients</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button>
     </div>
   </header>
   <div id="map"></div>
@@ -389,7 +389,7 @@ function renderRider() {
       el("button", { className: "start", textContent: "Start work", onclick: startWork }));
     dock.firstChild.textContent += " Or tap your first street and press Start work here.";
   } else if (shift.ended_at) {
-    dock.replaceChildren(el("p", { style: "margin:0", textContent: `Shift finished. ${hhmm(workedSeconds(shift, Date.now()))} worked, ${job.stock_loaded - shift.stock_left} delivered. Thanks!` }));
+    dock.replaceChildren(el("p", { style: "margin:0", textContent: `Shift finished. ${hhmm(workedSeconds(shift, Date.now()))} worked, ${(job.stock_loaded - shift.stock_left).toLocaleString()} delivered, ${(shift.stock_left).toLocaleString()} left on the bike. Thanks!` }));
     stopGps();
   } else {
     const paused = !!shift.paused_since;
@@ -415,14 +415,16 @@ async function startWork() {
 async function pauseWork() { try { await flushAll(); await rpc("pause_shift", { p_shift: shift.id }); await reloadShift(); renderRider(); } catch (e) { toast(e.message); } }
 async function resumeWork() { try { await rpc("resume_shift", { p_shift: shift.id }); await reloadShift(); renderRider(); } catch (e) { toast(e.message); } }
 function finishWork() {
-  const inp = el("input", { type: "number", inputMode: "numeric", min: 0, max: job.stock_loaded, placeholder: "e.g. 500" });
+  const inp = el("input", { type: "number", inputMode: "numeric", min: 0, max: job.stock_loaded, placeholder: "e.g. 2500" });
   const err = el("div", { className: "err" });
-  modal([el("h3", { textContent: "Finish your day" }), el("p", { className: "note", textContent: `You started with ${job.stock_loaded.toLocaleString()}. Count what is left on the bike.` }),
-    el("label", { textContent: "Items left over" }), inp, err,
+  const myPins = R.pins.filter(p => p.shift_id === shift.id).length;
+  modal([el("h3", { textContent: "Finish your day" }),
+    el("p", { className: "note", textContent: `You were loaded with ${job.stock_loaded.toLocaleString()}. ${myPins} No Junk Mail recorded today.` }),
+    el("label", { textContent: "How many did you deliver today?" }), inp, err,
     el("button", { className: "go", textContent: "Clock off", onclick: async () => {
-      const left = parseInt(inp.value, 10);
-      if (isNaN(left) || left < 0 || left > job.stock_loaded) { err.textContent = `Enter a number from 0 to ${job.stock_loaded}`; return; }
-      try { await flushAll(true); await rpc("end_shift", { p_shift: shift.id, p_stock_left: left }); await reloadShift(); closeModal(); renderRider(); }
+      const del = parseInt(inp.value, 10);
+      if (isNaN(del) || del < 0 || del > job.stock_loaded) { err.textContent = `Enter a number from 0 to ${job.stock_loaded}`; return; }
+      try { await flushAll(true); await rpc("end_shift", { p_shift: shift.id, p_stock_left: job.stock_loaded - del }); await reloadShift(); closeModal(); renderRider(); }
       catch (e) { err.textContent = isNetErr(e) ? "No signal. Move to better reception and try again." : e.message; }
     } }),
     el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
@@ -525,7 +527,7 @@ async function flushAll(force) {
 window.addEventListener("online", () => flushAll());
 
 /* ================= ADMIN ================= */
-let A = { suburb: null, streets: [], comps: [], pins: [], refs: {}, client: "", riders: [], suburbs: [] };
+let A = { clients: [], suburb: null, streets: [], comps: [], pins: [], refs: {}, client: "", riders: [], suburbs: [] };
 async function adminBoot() {
   $("tabs").hidden = false; $("barWrap").hidden = true; $("dock").hidden = true; $("gps").hidden = true;
   $("tTitle").textContent = `FDLD Control · ${me.full_name || ""}`; $("tSub").textContent = me.role === "owner" ? "Owner" : "Admin";
@@ -537,13 +539,15 @@ async function adminBoot() {
 async function adminLists() {
   const { data: s } = await sb.from("suburbs").select("id,name").order("name"); A.suburbs = s || [];
   const { data: r } = await sb.from("profiles").select("id,full_name,email,role").order("full_name"); A.riders = r || [];
+  const { data: c, error: ce } = await sb.from("clients").select("id,name,active,low_stock_alert").order("name"); A.clients = ce ? null : (c || []);
 }
-function adminTab(t) {
+const clientNames = () => A.clients ? A.clients.filter(c => c.active).map(c => c.name) : CLIENTS;
+function adminTab(t, arg) {
   for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === t);
   closeSheet(); $("dock").hidden = t !== "map"; sizeTop();
   if (t === "map") { $("panel").hidden = true; adminMap(); return; }
   $("panel").hidden = false; $("panel").replaceChildren();
-  ({ jobs: adminJobs, reports: adminReports, team: adminTeam })[t]();
+  ({ jobs: adminJobs, clients: adminClients, reports: adminReports, team: adminTeam })[t](arg);
 }
 
 function suburbSelect(value, onChange) {
@@ -553,7 +557,7 @@ function suburbSelect(value, onChange) {
 }
 
 function filterBox() {
-  const clients = [...new Set([...CLIENTS, ...A.comps.map(c => c.client)])];
+  const clients = [...new Set([...clientNames(), ...A.comps.map(c => c.client)])];
   const clientSel = el("select"); clientSel.append(el("option", { value: "", textContent: "All clients" }));
   for (const c of clients) clientSel.append(el("option", { value: c, textContent: c, selected: c === A.client }));
   clientSel.onchange = () => { A.client = clientSel.value; restyleAdmin(); };
@@ -674,16 +678,16 @@ async function importSuburb(name, quiet) {
   return id;
 }
 
-async function adminJobs() {
+async function adminJobs(arg) {
   const riders = A.riders.filter(r => ["rider", "admin", "owner"].includes(r.role));
   const rSel = el("select"); rSel.append(el("option", { value: "", textContent: riders.length ? "Choose rider" : "No riders yet (see Team)" }));
   for (const r of riders) rSel.append(el("option", { value: r.id, textContent: (r.full_name || r.email) + (r.role === "rider" ? "" : ` (${r.role})`) }));
   const subName = id => (A.suburbs.find(x => x.id === id) || {}).name || "";
   const dl = el("datalist", { id: "subList" }); for (const x of A.suburbs) dl.append(el("option", { value: x.name }));
-  const sSel = el("input", { placeholder: "Type any suburb, e.g. Camberwell", autocomplete: "off", value: subName(A.suburb) });
+  const sSel = el("input", { placeholder: "Type any suburb, e.g. Camberwell", autocomplete: "off", value: (arg && arg.suburb) || subName(A.suburb) });
   sSel.setAttribute("list", "subList");
-  const client = el("select"); for (const c of CLIENTS) client.append(el("option", { value: c, textContent: c, selected: c === store.get("fdld.lastClient", "") }));
-  const dt = el("input", { type: "date", value: melbToday() });
+  const client = el("select"); const pre = (arg && arg.client) || store.get("fdld.lastClient", ""); for (const c of clientNames()) client.append(el("option", { value: c, textContent: c, selected: c === pre }));
+  const dt = el("input", { type: "date", value: (arg && arg.date && arg.date >= melbToday()) ? arg.date : melbToday() });
   const stock = el("input", { type: "number", inputMode: "numeric", min: 0, placeholder: "e.g. 3000" });
   const err = el("div", { className: "err" });
   const form = el("div", { className: "box2" }, el("h3", { textContent: "Assign a job" }),
@@ -717,6 +721,105 @@ async function adminJobs() {
   list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
   if (!(jobs || []).length) list.append(el("p", { className: "note", textContent: "No upcoming jobs." }));
   $("panel").append(form, list);
+}
+
+const fmt = n => Number(n || 0).toLocaleString("en-AU");
+function numModal(title, help, labelTxt, allowNeg, onSave) {
+  const q = el("input", { type: "number", inputMode: allowNeg ? "text" : "numeric", placeholder: allowNeg ? "e.g. -500 or 200" : "e.g. 50000" });
+  const d = el("input", { type: "date", value: melbToday() });
+  const note = el("input", { placeholder: allowNeg ? "Reason, e.g. water damaged" : "Note, e.g. pallet drop" });
+  const err = el("div", { className: "err" });
+  modal([el("h3", { textContent: title }), el("p", { className: "note", textContent: help }),
+    el("label", { textContent: labelTxt }), q, el("label", { textContent: "Date" }), d, el("label", { textContent: allowNeg ? "Reason" : "Note" }), note, err,
+    el("button", { className: "go", textContent: "Save", onclick: async () => {
+      const n = parseInt(q.value, 10);
+      if (isNaN(n) || n === 0 || (!allowNeg && n < 0)) { err.textContent = "Enter a quantity."; return; }
+      if (allowNeg && !note.value.trim()) { err.textContent = "Add a reason so the history makes sense."; return; }
+      const msg = await onSave(n, d.value, note.value.trim()); if (msg) err.textContent = msg; else closeModal();
+    } }), el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
+}
+async function planProgress(plan, clientName) {
+  const id = plan.suburb_name.toUpperCase();
+  if (!A.suburbs.find(x => x.id === id)) return null;
+  const { count } = await sb.from("streets").select("key", { count: "exact", head: true }).eq("suburb_id", id);
+  const { data } = await sb.from("street_completions").select("street_key").eq("suburb_id", id).eq("client", clientName);
+  return count ? Math.round(new Set((data || []).map(x => x.street_key)).size / count * 100) : 0;
+}
+async function adminClients() {
+  await adminLists();
+  const P = $("panel");
+  if (!A.clients) { P.append(el("div", { className: "box2" }, el("h3", { textContent: "One more setup step" }), el("p", { textContent: "Run the inventory update (002_clients_inventory.sql) in Supabase SQL Editor, then reopen this tab." }))); return; }
+  const nm = el("input", { placeholder: "New client name, e.g. Hawthorn Electrical" });
+  P.append(el("div", { className: "box2" }, el("h3", { textContent: "Add a client" }), nm,
+    el("button", { className: "go", textContent: "Add client", onclick: async () => {
+      if (!nm.value.trim()) return;
+      const { error } = await sb.from("clients").insert({ name: nm.value.trim() });
+      if (error) toast(error.message); else { toast("Client added"); adminTab("clients"); }
+    } })));
+  const { data: inv, error } = await sb.from("client_inventory").select("*").order("name");
+  if (error) { P.append(el("p", { className: "err", textContent: error.message })); return; }
+  const { data: plans } = await sb.from("client_plans").select("*").order("target_date", { nullsFirst: false });
+  for (const c of inv || []) {
+    if (!c.active) continue;
+    const low = c.balance < c.low_stock_alert;
+    const days = c.avg_daily_14d > 0 ? Math.floor(c.balance / c.avg_daily_14d) : null;
+    const card = el("div", { className: "box2" });
+    card.append(
+      el("div", { className: "row", style: "align-items:flex-start" },
+        el("div", { className: "grow" }, el("h3", { textContent: c.name }),
+          el("div", { className: "note", textContent: `Received ${fmt(c.received)} · Delivered ${fmt(c.delivered)}${c.adjusted ? " · Adjusted " + fmt(c.adjusted) : ""}` }),
+          el("div", { className: "note", textContent: `On bikes today ${fmt(c.on_bikes_today)}${c.last_delivered ? " · Last delivered " + new Date(c.last_delivered).toLocaleDateString("en-AU", { day: "numeric", month: "short" }) : ""}` })),
+        el("div", { style: "text-align:right" },
+          el("div", { style: `font-size:28px;font-weight:800;color:${low ? "#B42318" : "#1B7A47"};font-variant-numeric:tabular-nums`, textContent: fmt(c.balance) }),
+          el("div", { className: "note", textContent: "in stock" }))),
+      el("p", { className: "note", style: "margin:6px 0", textContent: days !== null ? `At ${fmt(c.avg_daily_14d)} a day (last 14 days) that lasts about ${days} days.` + (low ? " Running low: order more." : "") : (low ? "Running low: order more." : "No deliveries in the last 14 days.") }),
+      el("div", { className: "duo" },
+        el("button", { className: "go", style: "margin:0;min-height:44px", textContent: "Add stock received", onclick: () => numModal(`Stock received for ${c.name}`, "Magnets or flyers dropped off by the client.", "Quantity received", false, async (n, d, note) => { const { error } = await sb.from("stock_moves").insert({ client_id: c.id, kind: "received", qty: n, move_date: d, note }); if (error) return error.message; toast(`${fmt(n)} added for ${c.name}`); adminTab("clients"); }) }),
+        el("button", { className: "plain", textContent: "Adjust (damaged etc.)", onclick: () => numModal(`Adjust ${c.name}`, "Use a minus number to remove stock (damaged, returned), plus to add (recount).", "Quantity (+ or -)", true, async (n, d, note) => { const { error } = await sb.from("stock_moves").insert({ client_id: c.id, kind: "adjustment", qty: n, move_date: d, note }); if (error) return error.message; toast("Adjustment saved"); adminTab("clients"); }) })),
+      el("div", { className: "duo" },
+        el("button", { className: "plain", textContent: "Plan a suburb", onclick: () => planModal(c) }),
+        el("button", { className: "plain", textContent: "Stock history", onclick: () => stockHistory(c) })));
+    const mine = (plans || []).filter(p => p.client_id === c.id && p.status !== "done");
+    if (mine.length) {
+      card.append(el("h4", { style: "margin:14px 0 4px", textContent: "Planned suburbs" }));
+      for (const p of mine) {
+        const prog = el("span", { className: "pill p-grey", textContent: "..." });
+        planProgress(p, c.name).then(v => { prog.textContent = v === null ? "Not loaded" : v + "% done"; prog.className = "pill " + (v >= 100 ? "p-green" : v > 0 ? "p-amber" : "p-grey"); });
+        card.append(el("div", { className: "row", style: "flex-wrap:wrap;gap:6px;padding:8px 0;border-top:1px solid var(--line)" },
+          el("div", { className: "grow" }, el("b", { textContent: p.suburb_name }), " ", prog,
+            el("div", { className: "note", textContent: [p.target_date ? "By " + new Date(p.target_date).toLocaleDateString("en-AU", { day: "numeric", month: "short" }) : "", p.quantity ? fmt(p.quantity) + " items" : "", p.notes || ""].filter(Boolean).join(" · ") })),
+          el("button", { className: "go mini", style: "width:auto;margin:0", textContent: "Assign job", onclick: () => adminTab("jobs", { client: c.name, suburb: p.suburb_name, date: p.target_date }) }),
+          el("button", { className: "plain mini", textContent: "Done", onclick: async () => { await sb.from("client_plans").update({ status: "done" }).eq("id", p.id); adminTab("clients"); } })));
+      }
+    }
+    P.append(card);
+  }
+}
+function planModal(c) {
+  const sub = el("input", { placeholder: "e.g. Camberwell" });
+  const d = el("input", { type: "date", value: melbToday() });
+  const q = el("input", { type: "number", inputMode: "numeric", placeholder: "Optional, e.g. 8000" });
+  const notes = el("input", { placeholder: "Optional notes" });
+  const err = el("div", { className: "err" });
+  modal([el("h3", { textContent: `Plan a suburb for ${c.name}` }),
+    el("label", { textContent: "Suburb" }), sub, el("label", { textContent: "Deliver by" }), d,
+    el("label", { textContent: "Quantity" }), q, el("label", { textContent: "Notes" }), notes, err,
+    el("button", { className: "go", textContent: "Save plan", onclick: async () => {
+      if (!sub.value.trim()) { err.textContent = "Enter a suburb."; return; }
+      const qty = parseInt(q.value, 10);
+      const { error } = await sb.from("client_plans").insert({ client_id: c.id, suburb_name: sub.value.trim(), target_date: d.value || null, quantity: isNaN(qty) ? null : qty, notes: notes.value.trim() || null });
+      if (error) { err.textContent = error.message; return; }
+      closeModal(); toast("Suburb planned"); adminTab("clients");
+    } }), el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
+}
+async function stockHistory(c) {
+  const { data } = await sb.from("stock_moves").select("*").eq("client_id", c.id).order("move_date", { ascending: false }).order("id", { ascending: false }).limit(60);
+  const tb = el("tbody");
+  for (const m of data || []) tb.append(el("tr", {}, el("td", { textContent: new Date(m.move_date).toLocaleDateString("en-AU", { day: "numeric", month: "short" }) }),
+    el("td", { textContent: m.kind === "received" ? "Received" : m.kind === "delivered" ? "Delivered" : "Adjusted" }),
+    el("td", { className: "n", style: `color:${m.qty > 0 ? "#1B7A47" : "#B42318"}`, textContent: (m.qty > 0 ? "+" : "") + fmt(m.qty) }),
+    el("td", { textContent: m.note || "" })));
+  openSheet(`${c.name} stock history`, [el("div", { className: "scroll" }, el("table", {}, tb)), (data || []).length ? "" : el("p", { textContent: "No stock movements yet." })], []);
 }
 
 function csvDownload(name, rows) {
