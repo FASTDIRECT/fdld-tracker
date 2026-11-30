@@ -5,356 +5,724 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0B2545">
-<title>FDLD Street Tracker</title>
+<title>FDLD Tracker</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
-/* VOICE: calm field tool. IDEA: a street map you colour in. PICTURE: the map, full screen.
-   COLOUR: navy bars, FDLD orange accent, red/yellow/green streets. TYPE: system UI. LAYOUT: bar, map, bottom sheet. */
-:root{--navy:#0B2545;--orange:#F26A21;--red:#E5484D;--green:#2FA66A;--yellow:#F2B705;--ink:#14202B;--muted:#5D6B78;--bg:#fff}
+/* VOICE: field tool for a bike handlebar. IDEA: a street map you colour in. PICTURE: the map.
+   COLOUR: navy bars, FDLD orange, red/yellow/green/orange streets. TYPE: system UI. LAYOUT: bar, map, big thumb buttons. */
+:root{--navy:#0B2545;--orange:#F26A21;--red:#E5484D;--green:#2FA66A;--yellow:#F2B705;--amber:#F08C00;--ink:#14202B;--muted:#5D6B78;--line:#E3E8ED}
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+html,body{margin:0;height:100%;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:#fff}
+button,select,input{font:inherit}
+button{border:0;border-radius:12px;min-height:44px;padding:0 14px;cursor:pointer}
+input,select{font-size:16px;min-height:48px;border:1.5px solid #CCD3DA;border-radius:12px;padding:0 12px;width:100%;background:#fff;color:var(--ink)}
+label{display:block;font-size:14px;color:var(--muted);margin:12px 0 4px}
+[hidden]{display:none!important}
+.screen{position:fixed;inset:0;overflow:auto;background:#fff;padding:calc(env(safe-area-inset-top) + 24px) 20px 40px}
+.card{max-width:420px;margin:0 auto}
+.brand{font-weight:800;font-size:26px;color:var(--navy)}
+.brand span{color:var(--orange)}
+.go{background:var(--orange);color:#fff;font-weight:700;width:100%;min-height:52px;margin-top:16px}
+.plain{background:#EEF1F4;color:var(--ink)}
+.note{font-size:14px;color:var(--muted)}
+.err{color:#B42318;font-size:14px;min-height:20px;margin-top:8px}
 #top{position:fixed;top:0;left:0;right:0;z-index:1000;background:var(--navy);color:#fff;padding:calc(env(safe-area-inset-top) + 8px) 12px 10px}
 .row{display:flex;align-items:center;gap:10px}
-.title{flex:1;min-width:0}
-#subName{font-weight:700;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#subStats{font-size:13px;opacity:.8}
-#pct{font-size:30px;font-weight:800;color:var(--orange);font-variant-numeric:tabular-nums}
+.grow{flex:1;min-width:0}
+#tTitle{font-weight:700;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tSub{font-size:13px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tBig{font-size:28px;font-weight:800;color:var(--orange);font-variant-numeric:tabular-nums;text-align:right;line-height:1}
+#tSmall{font-size:12px;opacity:.85;text-align:right;font-variant-numeric:tabular-nums}
 .bar{height:6px;background:rgba(255,255,255,.18);border-radius:3px;margin-top:8px;overflow:hidden}
 #barFill{height:100%;width:0;background:var(--green);transition:width .4s}
-button{font:inherit;border:0;border-radius:12px;min-height:44px;padding:0 14px;cursor:pointer}
-.ghost{background:rgba(255,255,255,.14);color:#fff}
-#map{position:fixed;left:0;right:0;bottom:0;top:var(--toph,92px)}
-#locBtn{position:fixed;right:12px;bottom:calc(env(safe-area-inset-bottom) + 18px);z-index:900;background:#fff;color:var(--navy);box-shadow:0 2px 10px rgba(0,0,0,.25);font-weight:600}
-#gps{position:fixed;left:12px;bottom:calc(env(safe-area-inset-bottom) + 24px);z-index:900;background:rgba(255,255,255,.92);padding:4px 10px;border-radius:10px;font-size:13px;color:var(--muted)}
-#sheet{position:fixed;left:0;right:0;bottom:0;z-index:1100;background:#fff;border-radius:18px 18px 0 0;box-shadow:0 -4px 24px rgba(0,0,0,.2);padding:16px 16px calc(env(safe-area-inset-bottom) + 16px)}
-#sheet h2{margin:0 0 2px;font-size:22px}
-#sheet .meta{color:var(--muted);font-size:14px;margin-bottom:14px}
-.acts{display:grid;grid-template-columns:2fr 1fr;gap:10px}
-.done{background:var(--green);color:#fff;font-weight:700;font-size:20px;min-height:64px}
-.skip{background:#EEF1F4;color:var(--ink);font-weight:600}
-.undo{background:#EEF1F4;color:var(--ink)}
+.ghost{background:rgba(255,255,255,.14);color:#fff;min-height:38px;padding:0 10px;font-size:14px}
+.tabs{display:flex;gap:6px;margin-top:8px;overflow-x:auto}
+.tabs button{background:rgba(255,255,255,.12);color:#fff;min-height:36px;font-size:14px;flex:none}
+.tabs button.on{background:#fff;color:var(--navy);font-weight:700}
+#map{position:fixed;left:0;right:0;top:var(--toph,96px);bottom:var(--both,0px)}
+#dock{position:fixed;left:0;right:0;bottom:0;z-index:1000;background:#fff;box-shadow:0 -4px 20px rgba(0,0,0,.15);padding:10px 12px calc(env(safe-area-inset-bottom) + 10px)}
+.njm{width:100%;min-height:76px;background:var(--red);color:#fff;font-size:24px;font-weight:800;letter-spacing:.5px}
+.njm:active{transform:scale(.98)}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.start{width:100%;min-height:68px;background:var(--green);color:#fff;font-size:22px;font-weight:800}
+#gps{position:fixed;right:10px;top:calc(var(--toph,96px) + 10px);z-index:900;background:rgba(255,255,255,.94);padding:4px 10px;border-radius:10px;font-size:13px;color:var(--muted);box-shadow:0 1px 6px rgba(0,0,0,.15)}
+#sync{position:fixed;left:10px;top:calc(var(--toph,96px) + 10px);z-index:900;background:var(--amber);color:#fff;padding:4px 10px;border-radius:10px;font-size:13px}
+#sheet{position:fixed;left:0;right:0;bottom:0;z-index:1100;background:#fff;border-radius:18px 18px 0 0;box-shadow:0 -4px 24px rgba(0,0,0,.25);padding:16px 16px calc(env(safe-area-inset-bottom) + 16px);max-height:70vh;overflow:auto}
+#sheet h2{margin:0 0 4px;font-size:22px}
+#sheetBody{color:var(--muted);font-size:15px;margin-bottom:12px}
+.done{width:100%;background:var(--green);color:#fff;font-weight:800;font-size:20px;min-height:62px}
 .close{background:none;color:var(--muted);width:100%;margin-top:6px}
-#panel{position:fixed;inset:0;z-index:1200;background:#fff;overflow:auto;padding:calc(env(safe-area-inset-top) + 14px) 16px 40px}
-#panel h3{margin:22px 0 8px;font-size:15px;color:var(--muted);font-weight:600}
-input[type=text]{font:inherit;font-size:16px;width:100%;min-height:48px;border:1.5px solid #CCD3DA;border-radius:12px;padding:0 12px}
-.go{background:var(--orange);color:#fff;font-weight:700}
-.line{display:flex;gap:8px}
-.sub{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;border:1px solid #E3E8ED;border-radius:12px;margin-bottom:8px}
-.sub b{display:block}
-.sub small{color:var(--muted)}
-.sub .p{font-weight:800;color:var(--green);font-size:18px}
+#toast{position:fixed;left:50%;top:calc(var(--toph,96px) + 48px);transform:translateX(-50%);z-index:1300;background:var(--ink);color:#fff;padding:10px 12px 10px 16px;border-radius:12px;font-size:15px;display:flex;gap:12px;align-items:center;max-width:92vw;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.on{opacity:1;pointer-events:auto}
+#toast button{background:#fff;color:var(--ink);min-height:34px;font-weight:700}
+#modal{position:fixed;inset:0;z-index:1400;background:rgba(11,37,69,.6);display:flex;align-items:center;justify-content:center;padding:20px}
+#modal .box{background:#fff;border-radius:16px;padding:20px;width:100%;max-width:400px}
+#modal h3{margin:0 0 6px}
+#panel{position:fixed;left:0;right:0;bottom:0;top:var(--toph,96px);overflow:auto;background:#F6F8FA;z-index:950;padding:14px 14px 60px}
+.box2{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.box2 h3{margin:0 0 6px;font-size:17px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.pill{display:inline-block;padding:2px 8px;border-radius:20px;font-size:12px;font-weight:700}
+.p-green{background:#E3F5EB;color:#1B7A47}.p-amber{background:#FFF1DB;color:#9A5B00}.p-grey{background:#EEF1F4;color:var(--muted)}.p-red{background:#FDECEC;color:#B42318}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.dot{display:inline-block;width:14px;height:4px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.mini{min-height:36px;font-size:14px;padding:0 10px}
 .danger{background:#FDECEC;color:#B42318}
-.plain{background:#EEF1F4;color:var(--ink)}
-.note{font-size:13px;color:var(--muted)}
-#toast{position:fixed;left:50%;top:calc(var(--toph,92px) + 12px);transform:translateX(-50%);z-index:1300;background:var(--ink);color:#fff;padding:10px 16px;border-radius:12px;font-size:15px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw;text-align:center}
-#toast.on{opacity:1}
-#loading{position:fixed;inset:0;z-index:1250;background:rgba(11,37,69,.72);color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;text-align:center;padding:24px}
-.legend{display:flex;gap:14px;font-size:13px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
-.dot{display:inline-block;width:12px;height:4px;border-radius:2px;margin-right:5px;vertical-align:middle}
-[hidden]{display:none!important}
+.njmPin{background:var(--red);border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.3)}
+.rider{background:var(--navy);color:#fff;font-size:12px;font-weight:700;padding:2px 6px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3)}
 </style>
 </head>
 <body>
-<header id="top">
-  <div class="row">
-    <button class="ghost" id="menuBtn" aria-label="Suburbs and settings">Suburbs</button>
-    <div class="title"><div id="subName">FDLD Street Tracker</div><div id="subStats">Loading</div></div>
-    <div id="pct">0%</div>
-  </div>
-  <div class="bar"><div id="barFill"></div></div>
-</header>
 
-<div id="map"></div>
-<div id="gps">GPS off</div>
-<button id="locBtn">Find me</button>
+<!-- SETUP NEEDED -->
+<div class="screen" id="scSetup" hidden><div class="card">
+  <div class="brand">FDLD <span>Tracker</span></div>
+  <p>The database keys have not been added to this file yet. Send Claude your Supabase Project URL and publishable (anon) key.</p>
+</div></div>
 
-<div id="sheet" hidden>
-  <h2 id="sName"></h2>
-  <div class="meta" id="sMeta"></div>
-  <div class="acts">
-    <button class="done" id="bDone">Street done</button>
-    <button class="skip" id="bSkip">No access</button>
-  </div>
-  <button class="undo" id="bUndo" hidden style="width:100%;margin-top:10px">Undo, mark not done</button>
-  <button class="close" id="bClose">Close</button>
+<!-- LOGIN -->
+<div class="screen" id="scLogin" hidden><div class="card">
+  <div class="brand">FDLD <span>Tracker</span></div>
+  <p class="note">Fast Direct Letterbox Drops</p>
+  <form id="fLogin">
+    <label for="lEmail">Email</label><input id="lEmail" type="email" autocomplete="username" required>
+    <label for="lPass">Password</label><input id="lPass" type="password" autocomplete="current-password" required minlength="8">
+    <div id="lName" hidden><label for="lFull">Your full name</label><input id="lFull" type="text" autocomplete="name"></div>
+    <button class="go" id="lBtn" type="submit">Log in</button>
+    <div class="err" id="lErr"></div>
+  </form>
+  <button class="plain" id="lSwap" style="width:100%">New here? Create an account</button>
+</div></div>
+
+<!-- WAITING FOR ACCESS -->
+<div class="screen" id="scPending" hidden><div class="card">
+  <div class="brand">FDLD <span>Tracker</span></div>
+  <h2>Waiting for access</h2>
+  <p>Your account is set up. Ask Daniel or Ray to switch on your access, then tap Check again.</p>
+  <button class="go" id="pAgain">Check again</button>
+  <button class="plain" id="pOut" style="width:100%;margin-top:10px">Log out</button>
+</div></div>
+
+<!-- APP -->
+<div id="scApp" hidden>
+  <header id="top">
+    <div class="row">
+      <div class="grow"><div id="tTitle"></div><div id="tSub"></div></div>
+      <div><div id="tBig"></div><div id="tSmall"></div></div>
+      <button class="ghost" id="bOut">Log out</button>
+    </div>
+    <div class="bar" id="barWrap"><div id="barFill"></div></div>
+    <div class="tabs" id="tabs" hidden>
+      <button data-tab="map" class="on">Map</button><button data-tab="jobs">Jobs</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button>
+    </div>
+  </header>
+  <div id="map"></div>
+  <div id="gps" hidden>GPS</div>
+  <div id="sync" hidden></div>
+  <div id="dock" hidden></div>
+  <div id="panel" hidden></div>
 </div>
 
-<div id="panel" hidden>
-  <div class="row"><h2 style="margin:0;flex:1">Suburbs</h2><button class="plain" id="pClose">Back to map</button></div>
+<div id="sheet" hidden><h2 id="sheetTitle"></h2><div id="sheetBody"></div><div id="sheetActs"></div><button class="close" id="sheetClose">Close</button></div>
+<div id="modal" hidden><div class="box" id="modalBox"></div></div>
+<div id="toast"><span id="toastMsg"></span><button id="toastBtn" hidden>Undo</button></div>
 
-  <h3>Load any Victorian suburb</h3>
-  <div class="line"><input type="text" id="qSub" placeholder="e.g. Williamstown" autocomplete="off"><button class="go" id="qGo">Load</button></div>
-  <p class="note">Streets come live from OpenStreetMap the first time, then stay saved on this phone.</p>
-
-  <h3>Client for today's drops</h3>
-  <input type="text" id="client" placeholder="e.g. Fast Direct Plumbing">
-  <p class="note">Every street you tick is stamped with this client and the time.</p>
-
-  <h3>Your suburbs</h3>
-  <div id="subList"></div>
-
-  <h3>Backup</h3>
-  <div class="line"><button class="plain" id="exp" style="flex:1">Download backup</button><label class="plain" style="flex:1;display:flex;align-items:center;justify-content:center;border-radius:12px;min-height:44px;cursor:pointer">Restore<input type="file" id="imp" accept="application/json" hidden></label></div>
-  <p class="note">Progress is saved on this phone only (test version). Download a backup at the end of each day.</p>
-
-  <div class="legend"><span><i class="dot" style="background:var(--red)"></i>To do</span><span><i class="dot" style="background:var(--yellow)"></i>Next</span><span><i class="dot" style="background:var(--green)"></i>Done</span><span><i class="dot" style="background:#98A2AD"></i>No access</span></div>
-  <p class="note" style="margin-top:18px">Map and street data © OpenStreetMap contributors (ODbL). Test version, not for client reporting.</p>
-</div>
-
-<div id="loading" hidden></div>
-<div id="toast"></div>
-
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 {
+// ====== CONFIG: paste your Supabase details here ======
+const SUPABASE_URL = "https://dyggytjjgohcyffrfbui.supabase.co";
+const SUPABASE_KEY = "sb_publishable_j_QcfbBo1DT8hfEfXeRkhg_kynX0-hu";
+// ======================================================
+
 // CORE START (pure functions, unit tested)
-const ROAD_TYPES = "residential|living_street|unclassified|tertiary|secondary|primary|road";
+function metres(a, b) {
+  const R = 6371000, r = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * r, dLon = (b[1] - a[1]) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function densify(line, maxGap) {
+  const out = [line[0]];
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1], b = line[i], d = metres(a, b), n = Math.ceil(d / maxGap);
+    for (let k = 1; k <= n; k++) out.push([+(a[0] + (b[0] - a[0]) * k / n).toFixed(6), +(a[1] + (b[1] - a[1]) * k / n).toFixed(6)]);
+  }
+  return out;
+}
 function buildQuery(name) {
   const safe = name.trim().replace(/[\\^$.*+?()[\]{}|"]/g, "");
   return `[out:json][timeout:90];
 rel["boundary"="administrative"]["admin_level"~"^(9|10)$"]["name"~"^${safe}$",i](-39.25,140.9,-33.95,150.05)->.r;
 .r out geom;
 .r map_to_area->.a;
-way(area.a)["highway"~"^(${ROAD_TYPES})$"]["name"];
+way(area.a)["highway"~"^(residential|living_street|unclassified|tertiary|secondary|primary|road)$"]["name"];
 out geom;`;
-}
-function metres(a, b) {
-  const R = 6371000, toR = Math.PI / 180;
-  const dLat = (b[0] - a[0]) * toR, dLon = (b[1] - a[1]) * toR;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * toR) * Math.cos(b[0] * toR) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
 }
 function parseOverpass(json) {
   const els = json.elements || [];
   const rel = els.find(e => e.type === "relation");
   if (!rel) return null;
-  const outline = (rel.members || []).filter(m => m.type === "way" && m.role === "outer" && m.geometry)
-    .map(m => m.geometry.map(p => [p.lat, p.lon]));
+  const outline = (rel.members || []).filter(m => m.type === "way" && m.role === "outer" && m.geometry).map(m => m.geometry.map(p => [p.lat, p.lon]));
   const streets = {};
   for (const w of els) {
     if (w.type !== "way" || !w.geometry || !w.tags || !w.tags.name) continue;
     const key = w.tags.name.toUpperCase();
     const line = w.geometry.map(p => [p.lat, p.lon]);
-    let len = 0;
-    for (let i = 1; i < line.length; i++) len += metres(line[i - 1], line[i]);
-    if (!streets[key]) streets[key] = { name: w.tags.name, len: 0, lines: [] };
-    streets[key].lines.push(line);
-    streets[key].len += len;
+    let len = 0; for (let i = 1; i < line.length; i++) len += metres(line[i - 1], line[i]);
+    if (!streets[key]) streets[key] = { key, name: w.tags.name, len_m: 0, lines: [] };
+    streets[key].lines.push(densify(line, 40));
+    streets[key].len_m += len;
   }
-  return { name: rel.tags && rel.tags.name ? rel.tags.name : "", outline, streets };
+  return { name: rel.tags && rel.tags.name || "", outline, streets };
 }
-function progress(geo, status) {
-  let total = 0, done = 0, nDone = 0, nSkip = 0;
-  const keys = Object.keys(geo.streets);
-  for (const k of keys) {
-    total += geo.streets[k].len;
-    const s = status[k];
-    if (s && s.s === "done") { done += geo.streets[k].len; nDone++; }
-    if (s && s.s === "skip") nSkip++;
+function nearestStreet(streets, pt, skip) {
+  let best = null, bd = Infinity;
+  for (const s of streets) {
+    if (skip && skip(s)) continue;
+    for (const ln of s.lines) for (const p of ln) { const d = metres(pt, p); if (d < bd) { bd = d; best = s; } }
   }
-  return { pct: total ? Math.round(done / total * 100) : 0, nDone, nSkip, nAll: keys.length, kmDone: done / 1000, kmAll: total / 1000 };
+  return best ? { street: best, dist: bd } : null;
 }
-function nearestTodo(geo, status, point) {
-  let best = null, bestD = Infinity;
-  for (const [k, st] of Object.entries(geo.streets)) {
-    if (status[k]) continue;
-    for (const line of st.lines) for (const p of line) {
-      const d = metres(point, p);
-      if (d < bestD) { bestD = d; best = k; }
-    }
-  }
-  return best;
+function workedSeconds(shift, now) {
+  if (!shift) return 0;
+  const end = shift.ended_at ? Date.parse(shift.ended_at) : now;
+  let s = (end - Date.parse(shift.started_at)) / 1000 - (shift.paused_seconds || 0);
+  if (shift.paused_since && !shift.ended_at) s -= (now - Date.parse(shift.paused_since)) / 1000;
+  return Math.max(0, Math.floor(s));
 }
+function hhmm(sec) { const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return `${h}h ${String(m).padStart(2, "0")}m`; }
+function melbToday() { return new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Melbourne" }).format(new Date()); }
 // CORE END
 
-const LS = "fdld.v1";
-const store = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast("Phone storage full or blocked"); return false; } }
-};
-const state = store.get(LS, { client: "", current: null, status: {}, subs: [] });
+let me = null, map = null, streetLayer = null, pinLayer = null, outlineLayer = null, extraLayer = null;
 const $ = id => document.getElementById(id);
-const geoKey = n => "fdld.geo." + n.toUpperCase();
-let geo = null, layers = {}, selected = null, nextKey = null, myPos = null, lastDonePt = null, outlineLayer = null, myMarker = null, myCircle = null;
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); for (const k of kids) e.append(k); return e; };
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)));
+const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
+const isNetErr = e => !navigator.onLine || /fetch|network|load failed/i.test(e && e.message || "");
 
-const map = L.map("map", { zoomControl: false, attributionControl: true });
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(map);
-map.setView([-37.86, 144.89], 14);
-const streetLayer = L.layerGroup().addTo(map);
+let toastTimer;
+function toast(msg, undoFn, ms = 2600) {
+  $("toastMsg").textContent = msg;
+  const b = $("toastBtn"); b.hidden = !undoFn; b.onclick = () => { $("toast").classList.remove("on"); undoFn && undoFn(); };
+  $("toast").classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").classList.remove("on"), undoFn ? 8000 : ms);
+}
+function show(id) { for (const s of ["scSetup", "scLogin", "scPending", "scApp"]) $(s).hidden = s !== id; }
+function sizeTop() {
+  document.documentElement.style.setProperty("--toph", $("top").offsetHeight + "px");
+  document.documentElement.style.setProperty("--both", ($("dock").hidden ? 0 : $("dock").offsetHeight) + "px");
+  if (map) map.invalidateSize();
+}
+window.addEventListener("resize", () => sizeTop());
 
-function sizeTop() { document.documentElement.style.setProperty("--toph", $("top").offsetHeight + "px"); map.invalidateSize(); }
-window.addEventListener("resize", sizeTop);
+function openSheet(title, bodyNodes, actNodes) {
+  $("sheetTitle").textContent = title;
+  $("sheetBody").replaceChildren(...bodyNodes); $("sheetActs").replaceChildren(...actNodes);
+  $("sheet").hidden = false;
+}
+function closeSheet() { $("sheet").hidden = true; }
+$("sheetClose").onclick = closeSheet;
+function modal(nodes) { $("modalBox").replaceChildren(...nodes); $("modal").hidden = false; }
+function closeModal() { $("modal").hidden = true; }
 
-function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2200); }
-function save() { store.set(LS, state); }
-function subStatus() { const n = state.current.toUpperCase(); return state.status[n] || (state.status[n] = {}); }
+if (SUPABASE_URL.startsWith("PASTE")) { show("scSetup"); throw new Error("Supabase keys not set"); }
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 
-function colourFor(k) {
-  const s = subStatus()[k];
-  if (s && s.s === "done") return "#2FA66A";
-  if (s && s.s === "skip") return "#98A2AD";
-  if (k === nextKey) return "#F2B705";
+
+function initMap() {
+  if (map) return;
+  map = L.map("map", { zoomControl: false });
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(map);
+  map.setView([-37.86, 144.89], 14);
+  streetLayer = L.layerGroup().addTo(map); pinLayer = L.layerGroup().addTo(map); extraLayer = L.layerGroup().addTo(map);
+}
+function drawOutline(outline) {
+  if (outlineLayer) map.removeLayer(outlineLayer);
+  outlineLayer = L.polyline(outline || [], { color: "#0B2545", weight: 2, dashArray: "6 6", opacity: .7, interactive: false }).addTo(map);
+  const b = outlineLayer.getBounds(); if (b.isValid()) map.fitBounds(b, { padding: [16, 16] });
+}
+function drawStreets(streets, colour, onTap) {
+  streetLayer.clearLayers(); const refs = {};
+  for (const s of streets) {
+    const vis = L.polyline(s.lines, { color: colour(s), weight: 6, opacity: .95, lineCap: "round", interactive: false });
+    const hit = L.polyline(s.lines, { color: "#000", weight: 26, opacity: 0 }); hit.on("click", () => onTap(s));
+    streetLayer.addLayer(vis); streetLayer.addLayer(hit); refs[s.key] = vis;
+  }
+  return refs;
+}
+const pinIcon = L.divIcon({ className: "njmPin", iconSize: [12, 12] });
+function drawPins(pins) { pinLayer.clearLayers(); for (const p of pins) L.marker([p.lat, p.lon], { icon: pinIcon, interactive: false }).addTo(pinLayer); }
+
+async function fetchAll(q) {
+  const out = []; let from = 0;
+  for (;;) { const { data, error } = await q().range(from, from + 999); if (error) throw error; out.push(...data); if (data.length < 1000) return out; from += 1000; }
+}
+async function loadStreets(suburbId) {
+  const key = "fdld.streets." + suburbId;
+  try {
+    const rows = await fetchAll(() => sb.from("streets").select("key,name,len_m,lines").eq("suburb_id", suburbId).order("key"));
+    const { data: sub } = await sb.from("suburbs").select("id,name,outline").eq("id", suburbId).single();
+    const pack = { sub, streets: rows }; store.set(key, pack); return pack;
+  } catch (e) { const cached = store.get(key, null); if (cached) return cached; throw e; }
+}
+
+/* ================= AUTH ================= */
+let signUpMode = false;
+$("lSwap").onclick = () => { signUpMode = !signUpMode; $("lName").hidden = !signUpMode; $("lBtn").textContent = signUpMode ? "Create account" : "Log in"; $("lSwap").textContent = signUpMode ? "Have an account? Log in" : "New here? Create an account"; $("lErr").textContent = ""; };
+$("fLogin").onsubmit = async e => {
+  e.preventDefault(); $("lErr").textContent = ""; $("lBtn").disabled = true;
+  const email = $("lEmail").value.trim(), password = $("lPass").value;
+  const res = signUpMode
+    ? await sb.auth.signUp({ email, password, options: { data: { full_name: $("lFull").value.trim() } } })
+    : await sb.auth.signInWithPassword({ email, password });
+  $("lBtn").disabled = false;
+  if (res.error) { $("lErr").textContent = res.error.message; return; }
+  if (signUpMode && !res.data.session) { $("lErr").textContent = "Account created. Check your email to confirm, then log in."; return; }
+  boot();
+};
+async function logout() { stopGps(); await sb.auth.signOut(); location.reload(); }
+$("bOut").onclick = logout; $("pOut").onclick = logout; $("pAgain").onclick = () => boot();
+
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { show("scLogin"); return; }
+  let prof = store.get("fdld.me", null);
+  const { data, error } = await sb.from("profiles").select("*").eq("id", session.user.id).single();
+  if (!error) { prof = data; store.set("fdld.me", data); }
+  if (!prof) { show("scLogin"); $("lErr").textContent = "Could not load your profile. Check signal."; return; }
+  me = prof;
+  if (!["owner", "admin", "rider"].includes(me.role)) { show("scPending"); return; }
+  show("scApp"); initMap();
+  if (me.role === "rider") riderBoot(); else adminBoot();
+}
+
+/* ================= RIDER ================= */
+let job = null, shift = null, R = { streets: [], done: {}, pins: [], refs: {}, nextKey: null };
+let pos = null, watchId = null, wakeLock = null, tickTimer = null, flushTimer = null, lastQueued = null;
+
+async function riderBoot() {
+  $("tabs").hidden = true; $("gps").hidden = false; startGps();
+  const today = melbToday();
+  let jobs = store.get("fdld.jobs", null);
+  const { data, error } = await sb.from("jobs").select("*, shifts(*)").eq("rider_id", me.id).eq("work_date", today).order("created_at");
+  if (!error) { jobs = data; store.set("fdld.jobs", data); }
+  jobs = (jobs || []).filter(j => j.work_date === today);
+  const pick = jobs.find(j => { const s = one(j.shifts); return !s || !s.ended_at; }) || jobs.at(-1);
+  if (!pick) {
+    $("tTitle").textContent = `Hi ${me.full_name || ""}`; $("tSub").textContent = "No job assigned for today";
+    $("tBig").textContent = ""; $("tSmall").textContent = ""; $("barWrap").hidden = true;
+    $("dock").hidden = false; $("dock").replaceChildren(el("p", { className: "note", textContent: "Ask Daniel or Ray to assign you a suburb for today, then pull down to refresh." }), el("button", { className: "plain", textContent: "Refresh", style: "width:100%", onclick: () => riderBoot() }));
+    sizeTop(); return;
+  }
+  job = pick; shift = one(job.shifts);
+  const pack = await loadStreets(job.suburb_id);
+  R.streets = pack.streets; R.subName = (pack.sub && pack.sub.name) || job.suburb_id; drawOutline(pack.sub && pack.sub.outline);
+  await refreshRiderData();
+  renderRider();
+  flushTimer = setInterval(flushAll, 15000); flushAll();
+}
+const one = x => Array.isArray(x) ? x[0] || null : x || null;
+
+async function refreshRiderData() {
+  const { data: done } = await sb.from("street_completions").select("street_key,verified,approved_by,client_event_id").eq("job_id", job.id);
+  if (done) { R.done = {}; for (const d of done) R.done[d.street_key] = d; }
+  for (const op of store.get("fdld.q", [])) if (op.fn === "complete_street" && op.args.p_shift === (shift && shift.id)) R.done[op.args.p_street] = R.done[op.args.p_street] || { pending: true };
+  const pins = await fetchAll(() => sb.from("no_junk_mail").select("lat,lon,street_key,client_event_id,shift_id").eq("suburb_id", job.suburb_id).eq("status", "active")).catch(() => null);
+  if (pins) R.pins = pins;
+  for (const op of store.get("fdld.q", [])) if (op.fn === "mark_no_junk") R.pins.push({ lat: op.args.p_lat, lon: op.args.p_lon, street_key: op.args.p_street, client_event_id: op.args.p_event, shift_id: op.args.p_shift });
+}
+
+function riderColour(s) {
+  const d = R.done[s.key];
+  if (d) return d.pending || d.verified || d.approved_by ? "#2FA66A" : "#F08C00";
+  if (s.key === R.nextKey) return "#F2B705";
   return "#E5484D";
 }
-
 function computeNext() {
-  const ref = myPos || lastDonePt || map.getCenter() && [map.getCenter().lat, map.getCenter().lng];
-  nextKey = nearestTodo(geo, subStatus(), ref);
+  const ref = pos || (map && [map.getCenter().lat, map.getCenter().lng]);
+  const n = nearestStreet(R.streets, ref, s => !!R.done[s.key]); R.nextKey = n ? n.street.key : null;
 }
-
-function restyle() {
-  for (const [k, l] of Object.entries(layers)) {
-    const sel = k === selected;
-    l.vis.setStyle({ color: colourFor(k), weight: sel ? 9 : (k === nextKey ? 8 : 6), opacity: .95 });
-  }
-  const p = progress(geo, subStatus());
-  $("pct").textContent = p.pct + "%";
-  $("barFill").style.width = p.pct + "%";
-  $("subStats").textContent = `${p.nDone} of ${p.nAll} streets · ${p.kmDone.toFixed(1)} of ${p.kmAll.toFixed(1)} km` + (p.nSkip ? ` · ${p.nSkip} no access` : "");
-}
-
-function draw() {
-  streetLayer.clearLayers(); layers = {};
-  if (outlineLayer) map.removeLayer(outlineLayer);
-  outlineLayer = L.polyline(geo.outline, { color: "#0B2545", weight: 2, dashArray: "6 6", opacity: .7, interactive: false }).addTo(map);
+function restyleRider() {
   computeNext();
-  for (const [k, st] of Object.entries(geo.streets)) {
-    const vis = L.polyline(st.lines, { color: colourFor(k), weight: 6, lineCap: "round", interactive: false });
-    const hit = L.polyline(st.lines, { color: "#000", weight: 26, opacity: 0 });
-    hit.on("click", () => openSheet(k));
-    streetLayer.addLayer(vis); streetLayer.addLayer(hit);
-    layers[k] = { vis, hit };
+  for (const s of R.streets) if (R.refs[s.key]) R.refs[s.key].setStyle({ color: riderColour(s), weight: s.key === R.nextKey ? 8 : 6 });
+  drawPins(R.pins);
+  let tot = 0, dn = 0, nDone = 0;
+  for (const s of R.streets) { tot += +s.len_m; if (R.done[s.key]) { dn += +s.len_m; nDone++; } }
+  const pct = tot ? Math.round(dn / tot * 100) : 0;
+  const myPins = R.pins.filter(p => shift && p.shift_id === shift.id).length;
+  $("barFill").style.width = pct + "%";
+  $("tSub").textContent = `${nDone}/${R.streets.length} streets · ${pct}% · ${myPins} No Junk Mail today`;
+  tick();
+}
+function tick() {
+  if (!shift) { $("tBig").textContent = "0h 00m"; $("tSmall").textContent = "not started"; return; }
+  $("tBig").textContent = hhmm(workedSeconds(shift, Date.now()));
+  $("tSmall").textContent = shift.ended_at ? "finished" : shift.paused_since ? "PAUSED" : "working";
+}
+
+function renderRider() {
+  $("barWrap").hidden = false;
+  $("tTitle").textContent = `${job.client} · ${R.subName}`;
+  R.refs = drawStreets(R.streets, riderColour, s => tapStreet(s));
+  const dock = $("dock"); dock.hidden = false;
+  if (!shift) {
+    dock.replaceChildren(
+      el("p", { className: "note", style: "margin:0 0 8px", textContent: `${job.stock_loaded.toLocaleString()} ${job.client} items loaded. Tap Start when you reach your first street.` }),
+      el("button", { className: "start", textContent: "Start work", onclick: startWork }));
+  } else if (shift.ended_at) {
+    dock.replaceChildren(el("p", { style: "margin:0", textContent: `Shift finished. ${hhmm(workedSeconds(shift, Date.now()))} worked, ${job.stock_loaded - shift.stock_left} delivered. Thanks!` }));
+    stopGps();
+  } else {
+    const paused = !!shift.paused_since;
+    dock.replaceChildren(
+      el("button", { className: "njm", textContent: "NO JUNK MAIL", disabled: paused, onclick: tapNoJunk }),
+      el("div", { className: "duo" },
+        el("button", { className: "plain", textContent: paused ? "Resume" : "Pause", onclick: paused ? resumeWork : pauseWork }),
+        el("button", { className: "plain", textContent: "Finish day", onclick: finishWork })));
   }
-  $("subName").textContent = geo.name || state.current;
-  restyle();
-  const b = outlineLayer.getBounds();
-  if (b.isValid()) map.fitBounds(b, { padding: [20, 20] });
+  sizeTop(); restyleRider();
+  clearInterval(tickTimer); tickTimer = setInterval(tick, 15000);
 }
 
-function openSheet(k) {
-  selected = k;
-  const st = geo.streets[k], s = subStatus()[k];
-  $("sName").textContent = st.name;
-  let meta = `${Math.round(st.len)} m of road`;
-  if (s) meta += ` · ${s.s === "done" ? "Done" : "No access"} ${new Date(s.t).toLocaleString("en-AU", { weekday: "short", hour: "numeric", minute: "2-digit" })}` + (s.c ? ` · ${s.c}` : "");
-  $("sMeta").textContent = meta;
-  $("bUndo").hidden = !s; $("bDone").hidden = !!s; $("bSkip").hidden = !!s;
-  $("sheet").hidden = false;
-  restyle();
-}
-function closeSheet() { $("sheet").hidden = true; selected = null; restyle(); }
+async function rpc(fn, args) { const { data, error } = await sb.rpc(fn, args); if (error) throw error; return data; }
+async function reloadShift() { const { data } = await sb.from("shifts").select("*").eq("job_id", job.id).maybeSingle(); if (data) shift = data; }
 
-function mark(kind) {
-  const k = selected; if (!k) return;
-  const st = subStatus();
-  st[k] = { s: kind, t: Date.now(), c: state.client || "" };
-  const line = geo.streets[k].lines.at(-1); lastDonePt = line.at(-1);
-  save(); computeNext(); closeSheet();
-  toast(kind === "done" ? `${geo.streets[k].name} done` : `${geo.streets[k].name} marked no access`);
+async function startWork() {
+  if (!pos) { toast("Waiting for GPS. Allow location and stand outside."); startGps(); return; }
+  try { await rpc("start_shift", { p_job: job.id, p_device: navigator.userAgent.slice(0, 120) }); await reloadShift(); keepAwake(); renderRider(); toast("Clocked on. Ride safe."); }
+  catch (e) { toast(isNetErr(e) ? "No signal. Try again in a moment." : e.message); }
+}
+async function pauseWork() { try { await flushAll(); await rpc("pause_shift", { p_shift: shift.id }); await reloadShift(); renderRider(); } catch (e) { toast(e.message); } }
+async function resumeWork() { try { await rpc("resume_shift", { p_shift: shift.id }); await reloadShift(); renderRider(); } catch (e) { toast(e.message); } }
+function finishWork() {
+  const inp = el("input", { type: "number", inputMode: "numeric", min: 0, max: job.stock_loaded, placeholder: "e.g. 500" });
+  const err = el("div", { className: "err" });
+  modal([el("h3", { textContent: "Finish your day" }), el("p", { className: "note", textContent: `You started with ${job.stock_loaded.toLocaleString()}. Count what is left on the bike.` }),
+    el("label", { textContent: "Items left over" }), inp, err,
+    el("button", { className: "go", textContent: "Clock off", onclick: async () => {
+      const left = parseInt(inp.value, 10);
+      if (isNaN(left) || left < 0 || left > job.stock_loaded) { err.textContent = `Enter a number from 0 to ${job.stock_loaded}`; return; }
+      try { await flushAll(true); await rpc("end_shift", { p_shift: shift.id, p_stock_left: left }); await reloadShift(); closeModal(); renderRider(); }
+      catch (e) { err.textContent = isNetErr(e) ? "No signal. Move to better reception and try again." : e.message; }
+    } }),
+    el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
+}
+
+function tapStreet(s) {
+  const d = R.done[s.key];
+  const njm = R.pins.filter(p => p.street_key === s.key).length;
+  const body = [el("div", { textContent: `${Math.round(s.len_m)} m · ${njm} No Junk Mail` })];
+  if (d) body.push(el("div", { style: "margin-top:6px;font-weight:600;color:" + (d.verified || d.approved_by || d.pending ? "#1B7A47" : "#9A5B00"), textContent: d.pending ? "Done (waiting for signal to sync)" : d.verified || d.approved_by ? "Done and GPS verified" : "Done, but GPS did not cover enough of this street. Flagged for review." }));
+  const acts = [];
+  if (!d && shift && !shift.ended_at && !shift.paused_since) acts.push(el("button", { className: "done", textContent: "Street complete", onclick: () => completeStreet(s) }));
+  if (!shift) body.push(el("div", { style: "margin-top:6px", textContent: "Tap Start work first." }));
+  if (shift && shift.paused_since) body.push(el("div", { style: "margin-top:6px", textContent: "Shift is paused. Tap Resume first." }));
+  openSheet(s.name, body, acts);
+}
+
+function queue(fn, args) { const q = store.get("fdld.q", []); q.push({ fn, args }); store.set("fdld.q", q); showSync(); }
+function showSync() { const n = store.get("fdld.q", []).length + store.get("fdld.gpsq", []).length; $("sync").hidden = n < 20 && store.get("fdld.q", []).length === 0; $("sync").textContent = `${n} waiting to sync`; }
+
+async function completeStreet(s) {
+  closeSheet();
+  const ev = uuid(), args = { p_shift: shift.id, p_event: ev, p_street: s.key };
+  R.done[s.key] = { pending: true, client_event_id: ev }; restyleRider();
+  const undo = () => undoOp("street", ev, () => { delete R.done[s.key]; restyleRider(); });
+  try {
+    await flushAll(true);
+    const r = await rpc("complete_street", args);
+    R.done[s.key] = { verified: r.verified, client_event_id: ev }; restyleRider();
+    toast(r.verified ? `${s.name} done` : `${s.name} saved, but GPS only covered ${Math.round(r.coverage * 100)}%. Flagged.`, undo);
+  } catch (e) {
+    if (isNetErr(e)) { queue("complete_street", args); toast(`${s.name} saved. Will sync when signal returns.`, undo); }
+    else { delete R.done[s.key]; restyleRider(); toast(e.message); }
+  }
   if (navigator.vibrate) navigator.vibrate(40);
 }
-function undo() {
-  const k = selected; if (!k) return;
-  delete subStatus()[k]; save(); computeNext(); closeSheet(); toast("Undone");
+
+async function tapNoJunk() {
+  if (!pos) { toast("No GPS fix yet. Wait a moment and tap again."); return; }
+  const near = nearestStreet(R.streets, pos);
+  const ev = uuid(), args = { p_shift: shift.id, p_event: ev, p_lat: pos[0], p_lon: pos[1], p_acc: posAcc, p_street: near ? near.street.key : null };
+  const pin = { lat: pos[0], lon: pos[1], street_key: args.p_street, client_event_id: ev, shift_id: shift.id };
+  R.pins.push(pin); restyleRider();
+  if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
+  const undo = () => undoOp("njm", ev, () => { R.pins = R.pins.filter(p => p.client_event_id !== ev); restyleRider(); });
+  toast(`No Junk Mail saved${near ? " · " + near.street.name : ""}${posAcc > 25 ? ` (GPS ±${Math.round(posAcc)} m)` : ""}`, undo);
+  try { await rpc("mark_no_junk", args); }
+  catch (e) { if (isNetErr(e)) queue("mark_no_junk", args); else { R.pins = R.pins.filter(p => p !== pin); restyleRider(); toast(e.message); } }
 }
 
-async function fetchSuburb(name) {
-  const body = "data=" + encodeURIComponent(buildQuery(name));
-  const hosts = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
-  let lastErr;
-  for (const h of hosts) {
-    try {
-      const r = await fetch(h, { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" } });
-      if (!r.ok) throw new Error("Server busy (" + r.status + ")");
-      return parseOverpass(await r.json());
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr;
+async function undoOp(kind, ev, local) {
+  const q = store.get("fdld.q", []); const i = q.findIndex(o => o.args.p_event === ev);
+  if (i >= 0) { q.splice(i, 1); store.set("fdld.q", q); local(); toast("Undone"); showSync(); return; }
+  try { const ok = await rpc("undo_recent", { p_kind: kind, p_event: ev }); if (ok) { local(); toast("Undone"); } else toast("Too late to undo (2 minute limit). Tell your manager."); }
+  catch (e) { toast("No signal. Undo again in a moment."); }
 }
 
-async function loadSuburb(name, forceNet) {
-  name = name.trim(); if (!name) return;
-  let g = forceNet ? null : store.get(geoKey(name), null);
-  if (!g) {
-    $("loading").hidden = false; $("loading").textContent = `Loading every street in ${name} from OpenStreetMap...`;
-    try { g = await fetchSuburb(name); }
-    catch (e) { $("loading").hidden = true; toast("Could not load. Check signal and try again."); return; }
-    $("loading").hidden = true;
-    if (!g || !Object.keys(g.streets).length) { toast(`No Victorian suburb called "${name}" found`); return; }
-    store.set(geoKey(name), g);
-  }
-  geo = g; state.current = name.toUpperCase();
-  if (!state.subs.includes(state.current)) state.subs.push(state.current);
-  save(); $("panel").hidden = true; closeSheet(); draw();
-  toast(`${geo.name}: ${Object.keys(geo.streets).length} streets loaded`);
-}
-
-function renderList() {
-  const box = $("subList"); box.textContent = "";
-  if (!state.subs.length) { box.innerHTML = '<p class="note">None yet.</p>'; return; }
-  for (const n of state.subs) {
-    const g = store.get(geoKey(n), null); if (!g) continue;
-    const p = progress(g, state.status[n] || {});
-    const row = document.createElement("div"); row.className = "sub";
-    const left = document.createElement("div");
-    const b = document.createElement("b"); b.textContent = g.name || n;
-    const sm = document.createElement("small"); sm.textContent = `${p.nDone} of ${p.nAll} streets`;
-    left.append(b, sm);
-    const pc = document.createElement("span"); pc.className = "p"; pc.textContent = p.pct + "%";
-    const open = document.createElement("button"); open.className = "plain"; open.textContent = "Open";
-    open.onclick = () => loadSuburb(n);
-    const reset = document.createElement("button"); reset.className = "danger"; reset.textContent = "Reset";
-    reset.onclick = () => {
-      if (reset.dataset.armed) { state.status[n] = {}; save(); renderList(); if (state.current === n) draw(); toast("Suburb reset"); }
-      else { reset.dataset.armed = 1; reset.textContent = "Tap again"; setTimeout(() => { delete reset.dataset.armed; reset.textContent = "Reset"; }, 3000); }
-    };
-    row.append(left, pc, open, reset); box.append(row);
-  }
-}
-
-$("menuBtn").onclick = () => { $("client").value = state.client; renderList(); $("panel").hidden = false; };
-$("pClose").onclick = () => { $("panel").hidden = true; };
-$("qGo").onclick = () => loadSuburb($("qSub").value);
-$("qSub").addEventListener("keydown", e => { if (e.key === "Enter") loadSuburb($("qSub").value); });
-$("client").addEventListener("input", e => { state.client = e.target.value.trim(); save(); });
-$("bDone").onclick = () => mark("done");
-$("bSkip").onclick = () => mark("skip");
-$("bUndo").onclick = undo;
-$("bClose").onclick = closeSheet;
-
-$("exp").onclick = () => {
-  const dump = { exported: new Date().toISOString(), state, geo: {} };
-  for (const n of state.subs) dump.geo[n] = store.get(geoKey(n), null);
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(dump)], { type: "application/json" }));
-  a.download = `fdld-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
-};
-$("imp").onchange = async e => {
-  try {
-    const d = JSON.parse(await e.target.files[0].text());
-    Object.assign(state, d.state); for (const [n, g] of Object.entries(d.geo || {})) if (g) store.set(geoKey(n), g);
-    save(); renderList(); if (state.current) loadSuburb(state.current); toast("Backup restored");
-  } catch (err) { toast("That file is not an FDLD backup"); }
-};
-
+let posAcc = null;
 function startGps() {
-  if (!navigator.geolocation) { $("gps").textContent = "No GPS on this device"; return; }
-  navigator.geolocation.watchPosition(p => {
-    myPos = [p.coords.latitude, p.coords.longitude];
-    $("gps").textContent = `GPS ±${Math.round(p.coords.accuracy)} m`;
-    if (!myMarker) {
-      myCircle = L.circle(myPos, { radius: p.coords.accuracy, color: "#1E6FD9", weight: 1, fillOpacity: .1, interactive: false }).addTo(map);
-      myMarker = L.circleMarker(myPos, { radius: 8, color: "#fff", weight: 3, fillColor: "#1E6FD9", fillOpacity: 1, interactive: false }).addTo(map);
-    } else { myMarker.setLatLng(myPos); myCircle.setLatLng(myPos).setRadius(p.coords.accuracy); }
-    if (geo) { const before = nextKey; computeNext(); if (before !== nextKey) restyle(); }
-  }, () => { $("gps").textContent = "GPS blocked: allow location for this site"; }, { enableHighAccuracy: true, maximumAge: 5000 });
+  if (watchId !== null || !navigator.geolocation) return;
+  watchId = navigator.geolocation.watchPosition(p => {
+    pos = [p.coords.latitude, p.coords.longitude]; posAcc = Math.round(p.coords.accuracy);
+    $("gps").textContent = `GPS ±${posAcc} m`;
+    if (!extraLayer._me) { extraLayer._me = L.circleMarker(pos, { radius: 8, color: "#fff", weight: 3, fillColor: "#1E6FD9", fillOpacity: 1, interactive: false }).addTo(extraLayer); map.setView(pos, Math.max(map.getZoom(), 16)); }
+    else extraLayer._me.setLatLng(pos);
+    if (shift && !shift.ended_at && !shift.paused_since) {
+      const now = Date.now();
+      if (!lastQueued || now - lastQueued.t > 5000 || metres(lastQueued.p, pos) > 10) {
+        const q = store.get("fdld.gpsq", []); q.push({ id: uuid(), t: new Date(p.timestamp || now).toISOString(), lat: pos[0], lon: pos[1], acc: posAcc }); store.set("fdld.gpsq", q.slice(-5000));
+        lastQueued = { t: now, p: pos };
+      }
+    }
+    if (me && me.role === "rider" && R.streets.length) { const prev = R.nextKey; computeNext(); if (prev !== R.nextKey) restyleRider(); }
+  }, () => { $("gps").textContent = "GPS blocked. Allow location in Settings."; }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 });
 }
-$("locBtn").onclick = () => { if (myPos) map.setView(myPos, 17); else { startGps(); toast("Finding you..."); } };
+function stopGps() { if (watchId !== null) navigator.geolocation.clearWatch(watchId); watchId = null; releaseWake(); }
+async function keepAwake() { try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+function releaseWake() { try { wakeLock && wakeLock.release(); } catch (e) {} wakeLock = null; }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && shift && !shift.ended_at) { keepAwake(); flushAll(); } });
 
-if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-sizeTop();
-startGps();
-loadSuburb(state.current || "Williamstown");
+let flushing = false;
+async function flushAll(force) {
+  if (flushing && !force) return; flushing = true;
+  try {
+    let q = store.get("fdld.gpsq", []);
+    while (q.length && shift) {
+      const batch = q.slice(0, 200);
+      const { error } = await sb.rpc("add_gps", { p_shift: shift.id, p_points: batch });
+      if (error && isNetErr(error)) break;
+      q = q.slice(batch.length); store.set("fdld.gpsq", q);
+    }
+    let ops = store.get("fdld.q", []);
+    while (ops.length) {
+      const { error } = await sb.rpc(ops[0].fn, ops[0].args);
+      if (error && isNetErr(error)) break;
+      ops = ops.slice(1); store.set("fdld.q", ops);
+    }
+  } finally { flushing = false; showSync(); }
+}
+window.addEventListener("online", () => flushAll());
+
+/* ================= ADMIN ================= */
+let A = { suburb: null, streets: [], comps: [], pins: [], refs: {}, client: "", riders: [], suburbs: [] };
+async function adminBoot() {
+  $("tabs").hidden = false; $("barWrap").hidden = true; $("dock").hidden = true; $("gps").hidden = true;
+  $("tTitle").textContent = `FDLD Control · ${me.full_name || ""}`; $("tSub").textContent = me.role === "owner" ? "Owner" : "Admin";
+  $("tBig").textContent = ""; $("tSmall").textContent = "";
+  for (const b of $("tabs").children) b.onclick = () => adminTab(b.dataset.tab);
+  sizeTop(); await adminLists(); adminTab("map");
+  setInterval(() => { if (!$("panel").hidden) return; liveRiders(); }, 30000);
+}
+async function adminLists() {
+  const { data: s } = await sb.from("suburbs").select("id,name").order("name"); A.suburbs = s || [];
+  const { data: r } = await sb.from("profiles").select("id,full_name,email,role").order("full_name"); A.riders = r || [];
+}
+function adminTab(t) {
+  for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === t);
+  closeSheet(); $("dock").hidden = t !== "map"; sizeTop();
+  if (t === "map") { $("panel").hidden = true; adminMap(); return; }
+  $("panel").hidden = false; $("panel").replaceChildren();
+  ({ jobs: adminJobs, reports: adminReports, team: adminTeam })[t]();
+}
+
+function suburbSelect(value, onChange) {
+  const s = el("select"); s.append(el("option", { value: "", textContent: A.suburbs.length ? "Choose suburb" : "No suburbs loaded yet" }));
+  for (const x of A.suburbs) s.append(el("option", { value: x.id, textContent: x.name, selected: x.id === value }));
+  s.onchange = () => onChange(s.value); return s;
+}
+
+function filterBox() {
+  const clients = [...new Set(A.comps.map(c => c.client))];
+  const clientSel = el("select"); clientSel.append(el("option", { value: "", textContent: "All clients" }));
+  for (const c of clients) clientSel.append(el("option", { value: c, textContent: c, selected: c === A.client }));
+  clientSel.onchange = () => { A.client = clientSel.value; restyleAdmin(); };
+  const loadInp = el("input", { placeholder: "e.g. Newport" });
+  return el("div", {},
+    el("h3", { textContent: "Suburb and filters" }),
+    el("label", { textContent: "Suburb" }), suburbSelect(A.suburb, id => { closeModal(); openSuburb(id); }),
+    el("label", { textContent: "Show streets done for" }), clientSel,
+    el("label", { textContent: "Add a Victorian suburb (from OpenStreetMap)" }), loadInp,
+    el("button", { className: "go", textContent: "Load suburb", onclick: async () => { closeModal(); await importSuburb(loadInp.value); } }),
+    el("div", { className: "legend", style: "margin-top:12px" },
+      el("span", {}, el("i", { className: "dot", style: "background:#E5484D" }), "Not done"),
+      el("span", {}, el("i", { className: "dot", style: "background:#2FA66A" }), "Done, verified"),
+      el("span", {}, el("i", { className: "dot", style: "background:#F08C00" }), "Done, check GPS"),
+      el("span", {}, el("i", { className: "njmPin", style: "display:inline-block;width:10px;height:10px;margin-right:5px" }), "No Junk Mail")),
+    el("button", { className: "close", textContent: "Close", onclick: closeModal }));
+}
+async function adminMap() {
+  $("dock").hidden = false;
+  $("dock").replaceChildren(el("div", { className: "duo", style: "margin-top:0" },
+    el("button", { className: "plain", textContent: "Suburb and filters", onclick: () => modal([filterBox()]) }),
+    el("button", { className: "plain", textContent: "Refresh", onclick: () => openSuburb(A.suburb) })));
+  sizeTop();
+  if (!A.suburb) { if (A.suburbs[0]) await openSuburb(A.suburbs[0].id); else modal([filterBox()]); }
+}
+
+async function openSuburb(id) {
+  if (!id) return; A.suburb = id;
+  try {
+    const pack = await loadStreets(id); A.streets = pack.streets; drawOutline(pack.sub.outline);
+    A.comps = await fetchAll(() => sb.from("street_completions").select("id,street_key,verified,approved_by,completed_at,client,rider_id,coverage").eq("suburb_id", id).order("completed_at"));
+    A.pins = await fetchAll(() => sb.from("no_junk_mail").select("id,lat,lon,street_key,created_at,rider_id").eq("suburb_id", id).eq("status", "active"));
+    A.refs = drawStreets(A.streets, adminColour, s => adminStreet(s));
+    restyleAdmin(); liveRiders();
+  } catch (e) { toast("Could not load suburb: " + e.message); }
+}
+function adminDone(key) { return A.comps.filter(c => c.street_key === key && (!A.client || c.client === A.client)); }
+function adminColour(s) { const d = adminDone(s.key); if (!d.length) return "#E5484D"; return d.some(c => c.verified || c.approved_by) ? "#2FA66A" : "#F08C00"; }
+function restyleAdmin() {
+  for (const s of A.streets) if (A.refs[s.key]) A.refs[s.key].setStyle({ color: adminColour(s) });
+  drawPins(A.pins);
+  let tot = 0, dn = 0, n = 0; for (const s of A.streets) { tot += +s.len_m; if (adminDone(s.key).length) { dn += +s.len_m; n++; } }
+  const pct = tot ? Math.round(dn / tot * 100) : 0;
+  const name = (A.suburbs.find(x => x.id === A.suburb) || {}).name || A.suburb;
+  $("tTitle").textContent = `${name}${A.client ? " · " + A.client : ""}`;
+  $("tSub").textContent = `${n}/${A.streets.length} streets done · ${A.pins.length} No Junk Mail`;
+  $("tBig").textContent = pct + "%"; $("tSmall").textContent = "of suburb";
+  $("barWrap").hidden = false; $("barFill").style.width = pct + "%"; sizeTop();
+}
+const riderName = id => ((A.riders.find(r => r.id === id) || {}).full_name || "Rider");
+function adminStreet(s) {
+  const d = adminDone(s.key), pins = A.pins.filter(p => p.street_key === s.key);
+  const body = [el("div", { textContent: `${Math.round(s.len_m)} m · ${pins.length} No Junk Mail` })];
+  for (const c of d) {
+    const ok = c.verified || c.approved_by;
+    const line = el("div", { style: "margin-top:8px" },
+      el("span", { className: "pill " + (ok ? "p-green" : "p-amber"), textContent: ok ? (c.verified ? "Verified" : "Approved") : `GPS ${Math.round(c.coverage * 100)}%` }),
+      ` ${new Date(c.completed_at).toLocaleDateString("en-AU", { day: "numeric", month: "short" })} · ${riderName(c.rider_id)} · ${c.client}`);
+    if (!ok) line.append(" ", el("button", { className: "plain mini", textContent: "Approve", onclick: async () => {
+      const { error } = await sb.from("street_completions").update({ approved_by: me.id }).eq("id", c.id);
+      if (error) toast(error.message); else { c.approved_by = me.id; restyleAdmin(); adminStreet(s); }
+    } }));
+    body.push(line);
+  }
+  if (!d.length) body.push(el("div", { style: "margin-top:6px", textContent: "Not delivered yet." }));
+  openSheet(s.name, body, []);
+}
+async function liveRiders() {
+  if (me.role === "rider") return;
+  extraLayer.clearLayers();
+  const { data: open } = await sb.from("shifts").select("id,rider_id").is("ended_at", null);
+  for (const sh of open || []) {
+    const { data: g } = await sb.from("gps_points").select("lat,lon,t,acc").eq("shift_id", sh.id).order("t", { ascending: false }).limit(1);
+    if (g && g[0]) {
+      const mins = Math.round((Date.now() - Date.parse(g[0].t)) / 60000);
+      L.marker([g[0].lat, g[0].lon], { icon: L.divIcon({ className: "", html: "", iconSize: [0, 0] }) }).addTo(extraLayer)
+        .bindTooltip(`${riderName(sh.rider_id)} · ${mins} min ago`, { permanent: true, direction: "top", className: "rider" });
+      L.circleMarker([g[0].lat, g[0].lon], { radius: 7, color: "#fff", weight: 2, fillColor: "#0B2545", fillOpacity: 1 }).addTo(extraLayer);
+    }
+  }
+}
+
+async function importSuburb(name) {
+  name = (name || "").trim(); if (!name) return;
+  toast(`Loading ${name} from OpenStreetMap...`, null, 20000);
+  let g = null;
+  for (const h of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    try { const r = await fetch(h, { method: "POST", body: "data=" + encodeURIComponent(buildQuery(name)), headers: { "Content-Type": "application/x-www-form-urlencoded" } }); if (r.ok) { g = parseOverpass(await r.json()); break; } } catch (e) {}
+  }
+  if (!g || !Object.keys(g.streets).length) { toast(`Could not find a Victorian suburb called "${name}"`); return; }
+  const id = g.name.toUpperCase();
+  const { error: e1 } = await sb.from("suburbs").upsert({ id, name: g.name, outline: g.outline });
+  if (e1) { toast(e1.message); return; }
+  const rows = Object.values(g.streets).map(s => ({ suburb_id: id, key: s.key, name: s.name, len_m: Math.round(s.len_m), lines: s.lines }));
+  for (let i = 0; i < rows.length; i += 200) { const { error } = await sb.from("streets").upsert(rows.slice(i, i + 200)); if (error) { toast(error.message); return; } }
+  await adminLists(); toast(`${g.name}: ${rows.length} streets saved`); openSuburb(id);
+}
+
+async function adminJobs() {
+  const riders = A.riders.filter(r => r.role === "rider");
+  const rSel = el("select"); rSel.append(el("option", { value: "", textContent: riders.length ? "Choose rider" : "No riders yet (see Team)" }));
+  for (const r of riders) rSel.append(el("option", { value: r.id, textContent: r.full_name || r.email }));
+  let sub = A.suburb || ""; const sSel = suburbSelect(sub, v => sub = v);
+  const client = el("input", { placeholder: "e.g. Fast Direct Plumbing", value: store.get("fdld.lastClient", "") });
+  const dt = el("input", { type: "date", value: melbToday() });
+  const stock = el("input", { type: "number", inputMode: "numeric", min: 0, placeholder: "e.g. 3000" });
+  const err = el("div", { className: "err" });
+  const form = el("div", { className: "box2" }, el("h3", { textContent: "Assign a job" }),
+    el("label", { textContent: "Rider" }), rSel, el("label", { textContent: "Suburb" }), sSel,
+    el("label", { textContent: "Client" }), client, el("label", { textContent: "Date" }), dt,
+    el("label", { textContent: "Items loaded on the bike" }), stock, err,
+    el("button", { className: "go", textContent: "Assign job", onclick: async () => {
+      const n = parseInt(stock.value, 10);
+      if (!rSel.value || !sub || !client.value.trim() || isNaN(n) || n < 0) { err.textContent = "Fill in rider, suburb, client and items loaded."; return; }
+      const { error } = await sb.from("jobs").insert({ rider_id: rSel.value, suburb_id: sub, client: client.value.trim(), work_date: dt.value, stock_loaded: n });
+      if (error) { err.textContent = error.message; return; }
+      store.set("fdld.lastClient", client.value.trim()); toast("Job assigned"); adminTab("jobs");
+    } }));
+  const list = el("div", { className: "box2" }, el("h3", { textContent: "Jobs from today" }));
+  const { data: jobs } = await sb.from("jobs").select("*, shifts(started_at,ended_at,paused_since)").gte("work_date", melbToday()).order("work_date").order("created_at");
+  const tb = el("tbody");
+  for (const j of jobs || []) {
+    const s = one(j.shifts);
+    const st = !s ? el("span", { className: "pill p-grey", textContent: "Not started" }) : s.ended_at ? el("span", { className: "pill p-green", textContent: "Finished" }) : el("span", { className: "pill p-amber", textContent: s.paused_since ? "Paused" : "Working" });
+    const del = !s ? el("button", { className: "danger mini", textContent: "Delete", onclick: async () => { const { error } = await sb.from("jobs").delete().eq("id", j.id); if (error) toast(error.message); else adminTab("jobs"); } }) : "";
+    tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: j.suburb_id }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st), el("td", {}, del)));
+  }
+  list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
+  if (!(jobs || []).length) list.append(el("p", { className: "note", textContent: "No upcoming jobs." }));
+  $("panel").append(form, list);
+}
+
+function csvDownload(name, rows) {
+  const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const csv = rows.map(r => r.map(esc).join(",")).join("\n");
+  const a = el("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: name }); a.click();
+}
+async function adminReports() {
+  const { data: rep, error } = await sb.from("shift_report").select("*").order("work_date", { ascending: false }).order("started_at", { ascending: false }).limit(200);
+  const head = ["Date", "Rider", "Suburb", "Client", "Hours", "Loaded", "Left", "Delivered", "Streets", "Verified", "No Junk Mail", "Km"];
+  const rowsOf = r => [r.work_date, r.rider, r.suburb_id, r.client, r.hours_worked, r.stock_loaded, r.stock_left ?? "", r.delivered ?? "", r.streets_done, r.streets_verified, r.no_junk_mail, r.km_ridden];
+  const tb = el("tbody");
+  for (const r of rep || []) tb.append(el("tr", {}, ...rowsOf(r).map((v, i) => el("td", { textContent: v ?? "", className: i >= 4 ? "n" : "" }))));
+  const b1 = el("div", { className: "box2" }, el("h3", { textContent: "Shifts" }),
+    el("p", { className: "note", textContent: "Delivered = loaded minus left at clock off. Verified = streets the rider's GPS actually covered." }),
+    el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", { textContent: h, className: i >= 4 ? "n" : "" })))), tb)),
+    el("button", { className: "plain", style: "margin-top:10px", textContent: "Download CSV", onclick: () => csvDownload("fdld-shifts.csv", [head, ...(rep || []).map(rowsOf)]) }));
+  if (error) b1.append(el("p", { className: "err", textContent: error.message }));
+
+  let sub = A.suburb || "";
+  const b2 = el("div", { className: "box2" }, el("h3", { textContent: "No Junk Mail by street" }));
+  const out = el("div");
+  const showSub = async id => {
+    sub = id; out.replaceChildren(); if (!id) return;
+    const rows = await fetchAll(() => sb.from("street_summary").select("*").eq("suburb_id", id).order("no_junk_mail", { ascending: false }));
+    const total = rows.reduce((a, r) => a + r.no_junk_mail, 0), done = rows.filter(r => r.last_done).length;
+    out.append(el("p", { textContent: `${done} of ${rows.length} streets done · ${total} No Junk Mail letterboxes recorded` }));
+    const t = el("tbody");
+    for (const r of rows) t.append(el("tr", {}, el("td", { textContent: r.name }), el("td", { className: "n", textContent: r.no_junk_mail }), el("td", { textContent: r.last_done ? new Date(r.last_done).toLocaleDateString("en-AU") : "Not yet" })));
+    out.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", { textContent: "Street" }), el("th", { className: "n", textContent: "No Junk Mail" }), el("th", { textContent: "Last delivered" }))), t)),
+      el("button", { className: "plain", style: "margin-top:10px", textContent: "Download CSV", onclick: () => csvDownload(`fdld-${id.toLowerCase()}-streets.csv`, [["Street", "No Junk Mail", "Last delivered"], ...rows.map(r => [r.name, r.no_junk_mail, r.last_done || ""])]) }));
+  };
+  b2.append(suburbSelect(sub, showSub), out); showSub(sub);
+  $("panel").append(b1, b2);
+}
+
+async function adminTeam() {
+  await adminLists();
+  const box = el("div", { className: "box2" }, el("h3", { textContent: "Team" }),
+    el("p", { className: "note", textContent: "New people tap \"Create an account\" on the login screen. They appear here as Pending. Set their role to switch them on. Only the owner can make admins." }));
+  const tb = el("tbody");
+  for (const p of A.riders) {
+    const sel = el("select", { style: "min-height:38px" });
+    for (const r of ["pending", "rider", "admin", "owner", "disabled"]) sel.append(el("option", { value: r, textContent: r[0].toUpperCase() + r.slice(1), selected: r === p.role }));
+    sel.disabled = p.id === me.id;
+    sel.onchange = async () => { const { error } = await sb.from("profiles").update({ role: sel.value }).eq("id", p.id); if (error) { toast(error.message); sel.value = p.role; } else { p.role = sel.value; toast("Role updated"); } };
+    tb.append(el("tr", {}, el("td", { textContent: p.full_name || "" }), el("td", { textContent: p.email || "" }), el("td", {}, sel)));
+  }
+  box.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", { textContent: "Name" }), el("th", { textContent: "Email" }), el("th", { textContent: "Role" }))), tb)));
+  $("panel").append(box);
+}
+
+sb.auth.onAuthStateChange(ev => { if (ev === "SIGNED_OUT") show("scLogin"); });
+boot();
 }
 </script>
 </body>
