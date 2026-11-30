@@ -29,6 +29,7 @@ label{display:block;font-size:14px;color:var(--muted);margin:12px 0 4px}
 .dark .plain{background:#1C1C1E;color:#fff}
 .dark .err{color:#FF8A80}
 .dark h2{color:#fff}
+.promptBox{background:#EAF7EF;border:2px solid var(--green);border-radius:14px;padding:10px;margin-bottom:8px}
 [hidden]{display:none!important}
 .screen{position:fixed;inset:0;overflow:auto;background:#fff;padding:calc(env(safe-area-inset-top) + 24px) 20px 40px}
 .card{max-width:420px;margin:0 auto}
@@ -188,7 +189,9 @@ function parseOverpass(json) {
     const key = w.tags.name.toUpperCase();
     const line = w.geometry.map(p => [p.lat, p.lon]);
     let len = 0; for (let i = 1; i < line.length; i++) len += metres(line[i - 1], line[i]);
-    if (!streets[key]) streets[key] = { key, name: w.tags.name, len_m: 0, lines: [] };
+    if (!streets[key]) streets[key] = { key, name: w.tags.name, len_m: 0, lines: [], road_class: w.tags.highway };
+    const RANK = { trunk: 6, primary: 5, secondary: 4, tertiary: 3, unclassified: 2 };
+    if ((RANK[w.tags.highway] || 1) > (RANK[streets[key].road_class] || 1)) streets[key].road_class = w.tags.highway;
     streets[key].lines.push(densify(line, 40));
     streets[key].len_m += len;
   }
@@ -260,12 +263,12 @@ function drawOutline(outline) {
   outlineLayer = L.polyline(outline || [], { color: "#0B2545", weight: 2, dashArray: "6 6", opacity: .7, interactive: false }).addTo(map);
   const b = outlineLayer.getBounds(); if (b.isValid()) map.fitBounds(b, { padding: [16, 16] });
 }
-function drawStreets(streets, colour, onTap) {
+function drawStreets(streets, colour, onTap, keyFn = s => s.key) {
   streetLayer.clearLayers(); const refs = {};
   for (const s of streets) {
     const vis = L.polyline(s.lines, { color: colour(s), weight: 6, opacity: .95, lineCap: "round", interactive: false });
     const hit = L.polyline(s.lines, { color: "#000", weight: 26, opacity: 0 }); hit.on("click", () => onTap(s));
-    streetLayer.addLayer(vis); streetLayer.addLayer(hit); refs[s.key] = vis;
+    streetLayer.addLayer(vis); streetLayer.addLayer(hit); refs[keyFn(s)] = vis;
   }
   return refs;
 }
@@ -279,7 +282,7 @@ async function fetchAll(q) {
 async function loadStreets(suburbId) {
   const key = "fdld.streets." + suburbId;
   try {
-    const rows = await fetchAll(() => sb.from("streets").select("key,name,len_m,lines").eq("suburb_id", suburbId).order("key"));
+    const rows = await fetchAll(() => sb.from("streets").select("key,name,len_m,lines,road_class").eq("suburb_id", suburbId).order("key"));
     const { data: sub } = await sb.from("suburbs").select("id,name,outline").eq("id", suburbId).single();
     const pack = { sub, streets: rows }; store.set(key, pack); return pack;
   } catch (e) { const cached = store.get(key, null); if (cached) return cached; throw e; }
@@ -315,8 +318,15 @@ async function boot() {
 }
 
 /* ================= RIDER ================= */
-let job = null, shift = null, R = { streets: [], done: {}, pins: [], refs: {}, nextKey: null };
-let pos = null, watchId = null, wakeLock = null, tickTimer = null, flushTimer = null, lastQueued = null;
+let job = null, shift = null, R = { streets: [], done: {}, pins: [], refs: {}, nextKey: null, subs: [], cov: {}, cur: null, leaving: null, prompted: {} };
+let pos = null, watchId = null, wakeLock = null, tickTimer = null, flushTimer = null, lastQueued = null, promptTimer = null;
+const MAIN_ROADS = ["trunk", "primary", "secondary", "tertiary"];
+const sid = s => s.suburb_id + "|" + s.key;
+const isMain = s => MAIN_ROADS.includes(s.road_class || "");
+const loadedOf = () => (shift && shift.loaded_confirmed != null) ? shift.loaded_confirmed : job.stock_loaded;
+const niceSub = id => String(id).toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+const doneOk = d => d.pending || d.verified || d.approved_by;
+function bbox(lines) { let a = 90, b = 180, c = -90, d = -180; for (const l of lines) for (const p of l) { a = Math.min(a, p[0]); c = Math.max(c, p[0]); b = Math.min(b, p[1]); d = Math.max(d, p[1]); } return [a, b, c, d]; }
 
 async function riderBoot() {
   $("tabs").hidden = true; $("gps").hidden = false; startGps();
@@ -329,43 +339,52 @@ async function riderBoot() {
   if (!pick) {
     $("tTitle").textContent = `Hi ${me.full_name || ""}`; $("tSub").textContent = "No job assigned for today";
     $("tBig").textContent = ""; $("tSmall").textContent = ""; $("barWrap").hidden = true;
-    $("dock").hidden = false; $("dock").replaceChildren(el("p", { className: "note", textContent: "Ask Daniel or Ray to assign you a suburb for today, then pull down to refresh." }), el("button", { className: "plain", textContent: "Refresh", style: "width:100%", onclick: () => riderBoot() }));
+    $("dock").hidden = false; $("dock").replaceChildren(el("p", { className: "note", textContent: "Ask Daniel or Ray to assign you a suburb for today, then tap Refresh." }), el("button", { className: "plain", textContent: "Refresh", style: "width:100%", onclick: () => riderBoot() }));
+    if (me.role !== "rider") $("dock").append(el("button", { className: "close", textContent: "Back to control centre", onclick: () => location.reload() }));
     sizeTop(); return;
   }
   job = pick; shift = one(job.shifts);
-  const pack = await loadStreets(job.suburb_id);
-  R.streets = pack.streets; R.subName = (pack.sub && pack.sub.name) || job.suburb_id; drawOutline(pack.sub && pack.sub.outline);
+  R.subs = [job.suburb_id, ...(job.extra_suburbs || [])];
+  R.streets = []; const outlines = [];
+  for (const id of R.subs) {
+    try { const pack = await loadStreets(id); for (const s of pack.streets) R.streets.push({ ...s, suburb_id: id }); if (pack.sub && pack.sub.outline) outlines.push(...pack.sub.outline); }
+    catch (e) { toast("Could not load " + niceSub(id)); }
+  }
+  for (const s of R.streets) s.bb = bbox(s.lines);
+  R.subName = R.subs.map(niceSub).join(" + ");
+  drawOutline(outlines);
   await refreshRiderData();
   renderRider();
-  flushTimer = setInterval(flushAll, 15000); flushAll();
+  clearInterval(flushTimer); flushTimer = setInterval(flushAll, 15000); flushAll();
 }
 const one = x => Array.isArray(x) ? x[0] || null : x || null;
 
 async function refreshRiderData() {
-  const { data: done } = await sb.from("street_completions").select("street_key,verified,approved_by,client_event_id").eq("job_id", job.id);
-  if (done) { R.done = {}; for (const d of done) R.done[d.street_key] = d; }
-  for (const op of store.get("fdld.q", [])) if (op.fn === "complete_street" && op.args.p_shift === (shift && shift.id)) R.done[op.args.p_street] = R.done[op.args.p_street] || { pending: true };
-  const pins = await fetchAll(() => sb.from("no_junk_mail").select("lat,lon,street_key,client_event_id,shift_id").eq("suburb_id", job.suburb_id).eq("status", "active")).catch(() => null);
+  const { data: done } = await sb.from("street_completions").select("street_key,suburb_id,verified,approved_by,client_event_id,sides").eq("job_id", job.id);
+  if (done) { R.done = {}; for (const d of done) R.done[d.suburb_id + "|" + d.street_key] = d; }
+  for (const op of store.get("fdld.q", [])) if (op.fn === "complete_street" && shift && op.args.p_shift === shift.id) R.done[(op.args.p_suburb || job.suburb_id) + "|" + op.args.p_street] = { pending: true, sides: op.args.p_sides || "both" };
+  const pins = await fetchAll(() => sb.from("no_junk_mail").select("lat,lon,street_key,suburb_id,client_event_id,shift_id").in("suburb_id", R.subs).eq("status", "active")).catch(() => null);
   if (pins) R.pins = pins;
-  for (const op of store.get("fdld.q", [])) if (op.fn === "mark_no_junk") R.pins.push({ lat: op.args.p_lat, lon: op.args.p_lon, street_key: op.args.p_street, client_event_id: op.args.p_event, shift_id: op.args.p_shift });
+  for (const op of store.get("fdld.q", [])) if (op.fn === "mark_no_junk") R.pins.push({ lat: op.args.p_lat, lon: op.args.p_lon, street_key: op.args.p_street, suburb_id: op.args.p_suburb, client_event_id: op.args.p_event, shift_id: op.args.p_shift });
 }
 
 function riderColour(s) {
-  const d = R.done[s.key];
-  if (d) return d.pending || d.verified || d.approved_by ? "#2FA66A" : "#F08C00";
-  if (s.key === R.nextKey) return "#F2B705";
+  const d = R.done[sid(s)];
+  if (d) { if (!doneOk(d)) return "#F08C00"; return d.sides === "one" ? "#8FD19E" : "#2FA66A"; }
+  if (sid(s) === R.nextKey) return "#F2B705";
   return "#E5484D";
 }
 function computeNext() {
   const ref = pos || (map && [map.getCenter().lat, map.getCenter().lng]);
-  const n = nearestStreet(R.streets, ref, s => !!R.done[s.key]); R.nextKey = n ? n.street.key : null;
+  const n = nearestStreet(R.streets, ref, s => { const d = R.done[sid(s)]; return !!d && d.sides !== "one"; });
+  R.nextKey = n ? sid(n.street) : null;
 }
 function restyleRider() {
   computeNext();
-  for (const s of R.streets) if (R.refs[s.key]) R.refs[s.key].setStyle({ color: riderColour(s), weight: s.key === R.nextKey ? 8 : 6 });
+  for (const s of R.streets) { const r = R.refs[sid(s)]; if (r) r.setStyle({ color: riderColour(s), weight: sid(s) === R.nextKey ? 8 : 6 }); }
   drawPins(R.pins);
   let tot = 0, dn = 0, nDone = 0;
-  for (const s of R.streets) { tot += +s.len_m; if (R.done[s.key]) { dn += +s.len_m; nDone++; } }
+  for (const s of R.streets) { tot += +s.len_m; const d = R.done[sid(s)]; if (d) { dn += +s.len_m * (d.sides === "one" ? 0.5 : 1); if (d.sides !== "one") nDone++; } }
   const pct = tot ? Math.round(dn / tot * 100) : 0;
   const myPins = R.pins.filter(p => shift && p.shift_id === shift.id).length;
   $("barFill").style.width = pct + "%";
@@ -381,19 +400,19 @@ function tick() {
 function renderRider() {
   $("barWrap").hidden = false;
   $("tTitle").textContent = `${job.client} · ${R.subName}`;
-  R.refs = drawStreets(R.streets, riderColour, s => tapStreet(s));
+  R.refs = drawStreets(R.streets, riderColour, s => tapStreet(s), sid);
   const dock = $("dock"); dock.hidden = false;
   if (!shift) {
     dock.replaceChildren(
-      el("p", { className: "note", style: "margin:0 0 8px", textContent: `${job.stock_loaded.toLocaleString()} ${job.client} items loaded. Tap Start when you reach your first street.` }),
+      el("p", { className: "note", style: "margin:0 0 8px", textContent: `${fmt(job.stock_loaded)} ${job.client} assigned. Tap Start work, or tap your first street and press Start work here.` }),
       el("button", { className: "start", textContent: "Start work", onclick: startWork }));
-    dock.firstChild.textContent += " Or tap your first street and press Start work here.";
   } else if (shift.ended_at) {
-    dock.replaceChildren(el("p", { style: "margin:0", textContent: `Shift finished. ${hhmm(workedSeconds(shift, Date.now()))} worked, ${(job.stock_loaded - shift.stock_left).toLocaleString()} delivered, ${(shift.stock_left).toLocaleString()} left on the bike. Thanks!` }));
+    dock.replaceChildren(el("p", { style: "margin:0", textContent: `Shift finished. ${hhmm(workedSeconds(shift, Date.now()))} worked, ${fmt(loadedOf() - shift.stock_left)} delivered, ${fmt(shift.stock_left)} left on the bike. Thanks!` }));
     stopGps();
   } else {
     const paused = !!shift.paused_since;
     dock.replaceChildren(
+      el("div", { id: "prompt", className: "promptBox", hidden: true }),
       el("button", { className: "njm", textContent: "NO JUNK MAIL", disabled: paused, onclick: tapNoJunk }),
       el("div", { className: "duo" },
         el("button", { className: "plain", textContent: paused ? "Resume" : "Pause", onclick: paused ? resumeWork : pauseWork }),
@@ -407,37 +426,54 @@ function renderRider() {
 async function rpc(fn, args) { const { data, error } = await sb.rpc(fn, args); if (error) throw error; return data; }
 async function reloadShift() { const { data } = await sb.from("shifts").select("*").eq("job_id", job.id).maybeSingle(); if (data) shift = data; }
 
-async function startWork() {
+function startWork() {
   if (!pos) { toast("Waiting for GPS. Allow location and stand outside."); startGps(); return; }
-  try { await rpc("start_shift", { p_job: job.id, p_device: navigator.userAgent.slice(0, 120) }); await reloadShift(); keepAwake(); renderRider(); toast("Clocked on. Ride safe."); }
-  catch (e) { toast(isNetErr(e) ? "No signal. Try again in a moment." : e.message); }
+  const inp = el("input", { type: "number", inputMode: "numeric", min: 0, value: job.stock_loaded });
+  const err = el("div", { className: "err" });
+  modal([el("h3", { textContent: "Ready to start?" }),
+    el("p", { className: "note", textContent: `Assigned: ${fmt(job.stock_loaded)} ${job.client}. Enter what is actually on the bike.` }),
+    el("label", { textContent: "Items loaded on the bike" }), inp, err,
+    el("button", { className: "go", textContent: "Start work", onclick: async () => {
+      const n = parseInt(inp.value, 10);
+      if (isNaN(n) || n < 0 || n > 100000) { err.textContent = "Enter how many are on the bike."; return; }
+      try { await rpc("start_shift", { p_job: job.id, p_device: navigator.userAgent.slice(0, 120), p_loaded: n }); await reloadShift(); closeModal(); keepAwake(); renderRider(); toast("Clocked on. Ride safe."); }
+      catch (e) { err.textContent = isNetErr(e) ? "No signal. Try again in a moment." : e.message; }
+    } }),
+    el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
 }
 async function pauseWork() { try { await flushAll(); await rpc("pause_shift", { p_shift: shift.id }); await reloadShift(); renderRider(); } catch (e) { toast(e.message); } }
 async function resumeWork() { try { await rpc("resume_shift", { p_shift: shift.id }); await reloadShift(); renderRider(); } catch (e) { toast(e.message); } }
 function finishWork() {
-  const inp = el("input", { type: "number", inputMode: "numeric", min: 0, max: job.stock_loaded, placeholder: "e.g. 2500" });
+  const loaded = loadedOf();
+  const inp = el("input", { type: "number", inputMode: "numeric", min: 0, max: loaded, placeholder: "e.g. 2500" });
   const err = el("div", { className: "err" });
   const myPins = R.pins.filter(p => p.shift_id === shift.id).length;
   modal([el("h3", { textContent: "Finish your day" }),
-    el("p", { className: "note", textContent: `You were loaded with ${job.stock_loaded.toLocaleString()}. ${myPins} No Junk Mail recorded today.` }),
+    el("p", { className: "note", textContent: `You loaded ${fmt(loaded)}. ${myPins} No Junk Mail recorded today.` }),
     el("label", { textContent: "How many did you deliver today?" }), inp, err,
     el("button", { className: "go", textContent: "Clock off", onclick: async () => {
       const del = parseInt(inp.value, 10);
-      if (isNaN(del) || del < 0 || del > job.stock_loaded) { err.textContent = `Enter a number from 0 to ${job.stock_loaded}`; return; }
-      try { await flushAll(true); await rpc("end_shift", { p_shift: shift.id, p_stock_left: job.stock_loaded - del }); await reloadShift(); closeModal(); renderRider(); }
+      if (isNaN(del) || del < 0 || del > loaded) { err.textContent = `Enter a number from 0 to ${loaded}`; return; }
+      try { await flushAll(true); await rpc("end_shift", { p_shift: shift.id, p_stock_left: loaded - del }); await reloadShift(); closeModal(); renderRider(); }
       catch (e) { err.textContent = isNetErr(e) ? "No signal. Move to better reception and try again." : e.message; }
     } }),
     el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
 }
 
+const bigBtn = (t, f, cls = "done") => el("button", { className: cls, style: "min-height:56px;font-size:18px;font-weight:800", textContent: t, onclick: f });
 function tapStreet(s) {
-  const d = R.done[s.key];
-  const njm = R.pins.filter(p => p.street_key === s.key).length;
-  const body = [el("div", { textContent: `${Math.round(s.len_m)} m · ${njm} No Junk Mail` })];
-  if (d) body.push(el("div", { style: "margin-top:6px;font-weight:600;color:" + (d.verified || d.approved_by || d.pending ? "#1B7A47" : "#9A5B00"), textContent: d.pending ? "Done (waiting for signal to sync)" : d.verified || d.approved_by ? "Done and GPS verified" : "Done, but GPS did not cover enough of this street. Flagged for review." }));
+  const k = sid(s), d = R.done[k], main = isMain(s);
+  const njm = R.pins.filter(p => p.street_key === s.key && (p.suburb_id || job.suburb_id) === s.suburb_id).length;
+  const bits = [`${Math.round(s.len_m)} m`, `${njm} No Junk Mail`]; if (main) bits.push("Main road: do both sides"); if (R.subs.length > 1) bits.push(niceSub(s.suburb_id));
+  const body = [el("div", { textContent: bits.join(" · ") })];
+  if (d) body.push(el("div", { style: "margin-top:6px;font-weight:600;color:" + (doneOk(d) ? "#1B7A47" : "#9A5B00"),
+    textContent: d.pending ? "Saved, waiting for signal to sync" : !doneOk(d) ? "Done, but GPS did not cover enough of this street. Flagged." : d.sides === "one" ? "One side done. Other side still to do." : "Done and GPS verified" }));
   const acts = [];
-  if (!d && shift && !shift.ended_at && !shift.paused_since) acts.push(el("button", { className: "done", textContent: "Street complete", onclick: () => completeStreet(s) }));
-  if (!shift) acts.push(el("button", { className: "start", textContent: "Start work here", onclick: async () => { closeSheet(); await startWork(); } }));
+  const working = shift && !shift.ended_at && !shift.paused_since;
+  if (working && !d && main) acts.push(el("div", { className: "duo", style: "margin-top:0" }, bigBtn("One side done", () => completeStreet(s, "one"), "plain"), bigBtn("Both sides done", () => completeStreet(s, "both"))));
+  if (working && !d && !main) acts.push(el("button", { className: "done", textContent: "Street complete", onclick: () => completeStreet(s, "both") }));
+  if (working && d && d.sides === "one") acts.push(el("button", { className: "done", textContent: "Other side done", onclick: () => completeStreet(s, "both") }));
+  if (!shift) acts.push(el("button", { className: "start", textContent: "Start work here", onclick: () => { closeSheet(); startWork(); } }));
   if (shift && shift.paused_since) body.push(el("div", { style: "margin-top:6px", textContent: "Shift is paused. Tap Resume first." }));
   openSheet(s.name, body, acts);
 }
@@ -445,28 +481,30 @@ function tapStreet(s) {
 function queue(fn, args) { const q = store.get("fdld.q", []); q.push({ fn, args }); store.set("fdld.q", q); showSync(); }
 function showSync() { const n = store.get("fdld.q", []).length + store.get("fdld.gpsq", []).length; $("sync").hidden = n < 20 && store.get("fdld.q", []).length === 0; $("sync").textContent = `${n} waiting to sync`; }
 
-async function completeStreet(s) {
-  closeSheet();
-  const ev = uuid(), args = { p_shift: shift.id, p_event: ev, p_street: s.key };
-  R.done[s.key] = { pending: true, client_event_id: ev }; restyleRider();
-  const undo = () => undoOp("street", ev, () => { delete R.done[s.key]; restyleRider(); });
+async function completeStreet(s, sides) {
+  closeSheet(); hidePrompt();
+  const k = sid(s), before = R.done[k];
+  const ev = uuid(), args = { p_shift: shift.id, p_event: ev, p_street: s.key, p_suburb: s.suburb_id, p_sides: sides };
+  R.done[k] = { pending: true, sides, client_event_id: ev }; R.cov[k] = new Set(); restyleRider();
+  const undo = () => undoOp("street", ev, () => { if (before) R.done[k] = before; else delete R.done[k]; restyleRider(); });
+  if (navigator.vibrate) navigator.vibrate(40);
   try {
     await flushAll(true);
     const r = await rpc("complete_street", args);
-    R.done[s.key] = { verified: r.verified, client_event_id: ev }; restyleRider();
-    toast(r.verified ? `${s.name} done` : `${s.name} saved, but GPS only covered ${Math.round(r.coverage * 100)}%. Flagged.`, undo);
+    R.done[k] = { verified: r.verified, sides: r.sides, client_event_id: ev }; restyleRider();
+    const label = r.sides === "one" ? `${s.name}: one side done` : `${s.name} done`;
+    toast(r.verified ? label : `${label}, but GPS only covered ${Math.round(r.coverage * 100)}%. Flagged.`, undo);
   } catch (e) {
     if (isNetErr(e)) { queue("complete_street", args); toast(`${s.name} saved. Will sync when signal returns.`, undo); }
-    else { delete R.done[s.key]; restyleRider(); toast(e.message); }
+    else { if (before) R.done[k] = before; else delete R.done[k]; restyleRider(); toast(e.message); }
   }
-  if (navigator.vibrate) navigator.vibrate(40);
 }
 
 async function tapNoJunk() {
   if (!pos) { toast("No GPS fix yet. Wait a moment and tap again."); return; }
   const near = nearestStreet(R.streets, pos);
-  const ev = uuid(), args = { p_shift: shift.id, p_event: ev, p_lat: pos[0], p_lon: pos[1], p_acc: posAcc, p_street: near ? near.street.key : null };
-  const pin = { lat: pos[0], lon: pos[1], street_key: args.p_street, client_event_id: ev, shift_id: shift.id };
+  const ev = uuid(), args = { p_shift: shift.id, p_event: ev, p_lat: pos[0], p_lon: pos[1], p_acc: posAcc, p_street: near ? near.street.key : null, p_suburb: near ? near.street.suburb_id : job.suburb_id };
+  const pin = { lat: pos[0], lon: pos[1], street_key: args.p_street, suburb_id: args.p_suburb, client_event_id: ev, shift_id: shift.id };
   R.pins.push(pin); restyleRider();
   if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
   const undo = () => undoOp("njm", ev, () => { R.pins = R.pins.filter(p => p.client_event_id !== ev); restyleRider(); });
@@ -482,6 +520,48 @@ async function undoOp(kind, ev, local) {
   catch (e) { toast("No signal. Undo again in a moment."); }
 }
 
+/* Auto prompt: when the rider has covered most of a street and moves away from it, ask "Finished X?" */
+const vCount = s => s._n || (s._n = s.lines.reduce((a, l) => a + l.length, 0));
+function distToStreet(s, p) { let m = Infinity; for (const l of s.lines) for (const q of l) m = Math.min(m, metres(p, q)); return m; }
+function trackCoverage() {
+  if (!pos || !shift || shift.ended_at || shift.paused_since) return;
+  const [la, lo] = pos, pad = 0.0005;
+  let cur = null, curD = 25;
+  for (const s of R.streets) {
+    const b = s.bb; if (la < b[0] - pad || la > b[2] + pad || lo < b[1] - pad * 1.3 || lo > b[3] + pad * 1.3) continue;
+    const k = sid(s);
+    s.lines.forEach((ln, li) => ln.forEach((p, i) => { const d = metres(pos, p); if (d <= 30) (R.cov[k] || (R.cov[k] = new Set())).add(li + ":" + i); if (d < curD) { curD = d; cur = s; } }));
+  }
+  const curK = cur ? sid(cur) : null;
+  if (R.leaving && curK === R.leaving) R.leaving = null;
+  if (R.leaving) {
+    const ls = R.streets.find(x => sid(x) === R.leaving);
+    if (!ls) R.leaving = null; else if (distToStreet(ls, pos) > 45) { R.leaving = null; maybePrompt(ls); }
+  }
+  if (curK !== R.cur) { if (R.cur && !R.leaving) R.leaving = R.cur; R.cur = curK; }
+}
+function maybePrompt(s) {
+  const k = sid(s), d = R.done[k];
+  if (d && d.sides !== "one") return;
+  const c = R.cov[k] ? R.cov[k].size / vCount(s) : 0;
+  if (c < 0.6) return;
+  if (R.prompted[k] && Date.now() - R.prompted[k] < 10 * 60000) return;
+  R.prompted[k] = Date.now(); showPrompt(s, d);
+}
+function showPrompt(s, d) {
+  const box = $("prompt"); if (!box) return;
+  const otherSide = d && d.sides === "one", main = isMain(s) && !otherSide;
+  const row = el("div", { className: "duo", style: "margin-top:0;grid-template-columns:" + (main ? "1fr 1fr 0.8fr" : "2fr 1fr") });
+  if (main) row.append(bigBtn("One side", () => completeStreet(s, "one"), "plain"), bigBtn("Both sides", () => completeStreet(s, "both")));
+  else row.append(bigBtn(otherSide ? "YES, other side done" : "YES, done", () => completeStreet(s, "both")));
+  row.append(el("button", { className: "plain", textContent: "Not yet", onclick: hidePrompt }));
+  box.replaceChildren(el("div", { style: "font-weight:800;font-size:17px;margin-bottom:8px", textContent: otherSide ? `Other side of ${s.name} done?` : `Finished ${s.name}?` }), row);
+  box.hidden = false; sizeTop();
+  if (navigator.vibrate) navigator.vibrate([60, 60, 60]);
+  clearTimeout(promptTimer); promptTimer = setTimeout(hidePrompt, 30000);
+}
+function hidePrompt() { const b = $("prompt"); if (b && !b.hidden) { b.hidden = true; sizeTop(); } }
+
 let posAcc = null;
 function startGps() {
   if (watchId !== null || !navigator.geolocation) return;
@@ -496,8 +576,9 @@ function startGps() {
         const q = store.get("fdld.gpsq", []); q.push({ id: uuid(), t: new Date(p.timestamp || now).toISOString(), lat: pos[0], lon: pos[1], acc: posAcc }); store.set("fdld.gpsq", q.slice(-5000));
         lastQueued = { t: now, p: pos };
       }
+      if (posAcc <= 35) trackCoverage();
     }
-    if (me && me.role === "rider" && R.streets.length) { const prev = R.nextKey; computeNext(); if (prev !== R.nextKey) restyleRider(); }
+    if (job && R.streets.length) { const prev = R.nextKey; computeNext(); if (prev !== R.nextKey) restyleRider(); }
   }, () => { $("gps").textContent = "GPS blocked. Allow location in Settings."; }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 });
 }
 function stopGps() { if (watchId !== null) navigator.geolocation.clearWatch(watchId); watchId = null; releaseWake(); }
@@ -573,9 +654,11 @@ function filterBox() {
     el("button", { className: "go", textContent: "Search and load", onclick: go }),
     el("label", { textContent: "Your suburbs (tap to open)" }), list,
     el("label", { textContent: "Show streets done for" }), clientSel,
+    A.suburb ? el("button", { className: "plain", style: "width:100%;margin-top:12px", textContent: "Refresh streets for this suburb (adds main road info)", onclick: async () => { closeModal(); const nm = (A.suburbs.find(x => x.id === A.suburb) || {}).name || A.suburb; await importSuburb(nm); } }) : "",
     el("div", { className: "legend", style: "margin-top:12px" },
       el("span", {}, el("i", { className: "dot", style: "background:#E5484D" }), "Not done"),
       el("span", {}, el("i", { className: "dot", style: "background:#2FA66A" }), "Done, verified"),
+      el("span", {}, el("i", { className: "dot", style: "background:#8FD19E" }), "One side done"),
       el("span", {}, el("i", { className: "dot", style: "background:#F08C00" }), "Done, check GPS"),
       el("span", {}, el("i", { className: "njmPin", style: "display:inline-block;width:10px;height:10px;margin-right:5px" }), "No Junk Mail")),
     el("button", { className: "close", textContent: "Close", onclick: closeModal }));
@@ -609,18 +692,18 @@ async function openSuburb(id) {
   if (!id) return; A.suburb = id;
   try {
     const pack = await loadStreets(id); A.streets = pack.streets; drawOutline(pack.sub.outline);
-    A.comps = await fetchAll(() => sb.from("street_completions").select("id,street_key,verified,approved_by,completed_at,client,rider_id,coverage").eq("suburb_id", id).order("completed_at"));
+    A.comps = await fetchAll(() => sb.from("street_completions").select("id,street_key,verified,approved_by,completed_at,client,rider_id,coverage,sides").eq("suburb_id", id).order("completed_at"));
     A.pins = await fetchAll(() => sb.from("no_junk_mail").select("id,lat,lon,street_key,created_at,rider_id").eq("suburb_id", id).eq("status", "active"));
     A.refs = drawStreets(A.streets, adminColour, s => adminStreet(s));
     restyleAdmin(); liveRiders();
   } catch (e) { toast("Could not load suburb: " + e.message); }
 }
 function adminDone(key) { return A.comps.filter(c => c.street_key === key && (!A.client || c.client === A.client)); }
-function adminColour(s) { const d = adminDone(s.key); if (!d.length) return "#E5484D"; return d.some(c => c.verified || c.approved_by) ? "#2FA66A" : "#F08C00"; }
+function adminColour(s) { const d = adminDone(s.key); if (!d.length) return "#E5484D"; const ok = d.filter(c => c.verified || c.approved_by); if (!ok.length) return "#F08C00"; return ok.some(c => c.sides !== "one") ? "#2FA66A" : "#8FD19E"; }
 function restyleAdmin() {
   for (const s of A.streets) if (A.refs[s.key]) A.refs[s.key].setStyle({ color: adminColour(s) });
   drawPins(A.pins);
-  let tot = 0, dn = 0, n = 0; for (const s of A.streets) { tot += +s.len_m; if (adminDone(s.key).length) { dn += +s.len_m; n++; } }
+  let tot = 0, dn = 0, n = 0; for (const s of A.streets) { tot += +s.len_m; const d = adminDone(s.key); if (d.length) { const full = d.some(c => c.sides !== "one"); dn += +s.len_m * (full ? 1 : 0.5); if (full) n++; } }
   const pct = tot ? Math.round(dn / tot * 100) : 0;
   const name = (A.suburbs.find(x => x.id === A.suburb) || {}).name || A.suburb;
   $("tTitle").textContent = `${name}${A.client ? " · " + A.client : ""}`;
@@ -636,7 +719,7 @@ function adminStreet(s) {
     const ok = c.verified || c.approved_by;
     const line = el("div", { style: "margin-top:8px" },
       el("span", { className: "pill " + (ok ? "p-green" : "p-amber"), textContent: ok ? (c.verified ? "Verified" : "Approved") : `GPS ${Math.round(c.coverage * 100)}%` }),
-      ` ${new Date(c.completed_at).toLocaleDateString("en-AU", { day: "numeric", month: "short" })} · ${riderName(c.rider_id)} · ${c.client}`);
+      ` ${c.sides === "one" ? "One side only · " : ""}${new Date(c.completed_at).toLocaleDateString("en-AU", { day: "numeric", month: "short" })} · ${riderName(c.rider_id)} · ${c.client}`);
     if (!ok) line.append(" ", el("button", { className: "plain mini", textContent: "Approve", onclick: async () => {
       const { error } = await sb.from("street_completions").update({ approved_by: me.id }).eq("id", c.id);
       if (error) toast(error.message); else { c.approved_by = me.id; restyleAdmin(); adminStreet(s); }
@@ -672,7 +755,7 @@ async function importSuburb(name, quiet) {
   const id = g.name.toUpperCase();
   const { error: e1 } = await sb.from("suburbs").upsert({ id, name: g.name, outline: g.outline });
   if (e1) { toast(e1.message); return null; }
-  const rows = Object.values(g.streets).map(s => ({ suburb_id: id, key: s.key, name: s.name, len_m: Math.round(s.len_m), lines: s.lines }));
+  const rows = Object.values(g.streets).map(s => ({ suburb_id: id, key: s.key, name: s.name, len_m: Math.round(s.len_m), lines: s.lines, road_class: s.road_class || null }));
   for (let i = 0; i < rows.length; i += 200) { const { error } = await sb.from("streets").upsert(rows.slice(i, i + 200)); if (error) { toast(error.message); return null; } }
   await adminLists(); if (!quiet) { toast(`${g.name}: ${rows.length} streets saved`); openSuburb(id); }
   return id;
@@ -687,11 +770,13 @@ async function adminJobs(arg) {
   const sSel = el("input", { placeholder: "Type any suburb, e.g. Camberwell", autocomplete: "off", value: (arg && arg.suburb) || subName(A.suburb) });
   sSel.setAttribute("list", "subList");
   const client = el("select"); const pre = (arg && arg.client) || store.get("fdld.lastClient", ""); for (const c of clientNames()) client.append(el("option", { value: c, textContent: c, selected: c === pre }));
+  const extraInp = el("input", { placeholder: "e.g. Hawthorn East", autocomplete: "off" });
   const dt = el("input", { type: "date", value: (arg && arg.date && arg.date >= melbToday()) ? arg.date : melbToday() });
   const stock = el("input", { type: "number", inputMode: "numeric", min: 0, placeholder: "e.g. 3000" });
   const err = el("div", { className: "err" });
   const form = el("div", { className: "box2" }, el("h3", { textContent: "Assign a job" }),
     el("label", { textContent: "Rider" }), rSel, el("label", { textContent: "Suburb (pick a loaded one or type any Victorian suburb)" }), sSel, dl,
+    el("label", { textContent: "Also include these suburbs (optional, separate with commas)" }), extraInp,
     el("label", { textContent: "Client" }), client, el("label", { textContent: "Date" }), dt,
     el("label", { textContent: "Items loaded on the bike" }), stock, err,
     el("button", { className: "go", textContent: "Assign job", onclick: async () => {
@@ -705,7 +790,16 @@ async function adminJobs(arg) {
         if (!sub) { err.textContent = `Could not find a Victorian suburb called "${typed}". Check the spelling.`; return; }
         err.textContent = "";
       }
-      const { error } = await sb.from("jobs").insert({ rider_id: rSel.value, suburb_id: sub, client: client.value.trim(), work_date: dt.value, stock_loaded: n });
+      const extras = [];
+      for (const nmx of extraInp.value.split(",").map(x => x.trim()).filter(Boolean)) {
+        let id = (A.suburbs.find(x => x.id === nmx.toUpperCase()) || {}).id;
+        if (!id) { err.textContent = `Loading ${nmx} streets first...`; id = await importSuburb(nmx, true); }
+        if (!id) { err.textContent = `Could not find a Victorian suburb called "${nmx}".`; return; }
+        if (id !== sub && !extras.includes(id)) extras.push(id);
+      }
+      err.textContent = "";
+      const row = { rider_id: rSel.value, suburb_id: sub, client: client.value.trim(), work_date: dt.value, stock_loaded: n }; if (extras.length) row.extra_suburbs = extras;
+      const { error } = await sb.from("jobs").insert(row);
       if (error) { err.textContent = error.message; return; }
       store.set("fdld.lastClient", client.value.trim()); toast("Job assigned"); adminTab("jobs");
     } }));
@@ -716,7 +810,7 @@ async function adminJobs(arg) {
     const s = one(j.shifts);
     const st = !s ? el("span", { className: "pill p-grey", textContent: "Not started" }) : s.ended_at ? el("span", { className: "pill p-green", textContent: "Finished" }) : el("span", { className: "pill p-amber", textContent: s.paused_since ? "Paused" : "Working" });
     const del = !s ? el("button", { className: "danger mini", textContent: "Delete", onclick: async () => { const { error } = await sb.from("jobs").delete().eq("id", j.id); if (error) toast(error.message); else adminTab("jobs"); } }) : "";
-    tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: j.suburb_id }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st), el("td", {}, del)));
+    tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st), el("td", {}, del)));
   }
   list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
   if (!(jobs || []).length) list.append(el("p", { className: "note", textContent: "No upcoming jobs." }));
@@ -829,8 +923,8 @@ function csvDownload(name, rows) {
 }
 async function adminReports() {
   const { data: rep, error } = await sb.from("shift_report").select("*").order("work_date", { ascending: false }).order("started_at", { ascending: false }).limit(200);
-  const head = ["Date", "Rider", "Suburb", "Client", "Hours", "Loaded", "Left", "Delivered", "Streets", "Verified", "No Junk Mail", "Km"];
-  const rowsOf = r => [r.work_date, r.rider, r.suburb_id, r.client, r.hours_worked, r.stock_loaded, r.stock_left ?? "", r.delivered ?? "", r.streets_done, r.streets_verified, r.no_junk_mail, r.km_ridden];
+  const head = ["Date", "Rider", "Suburb", "Client", "Hours", "Assigned", "Loaded", "Left", "Delivered", "Streets", "Verified", "One side only", "No Junk Mail", "Km"];
+  const rowsOf = r => [r.work_date, r.rider, r.suburb_id, r.client, r.hours_worked, r.assigned ?? r.stock_loaded, r.stock_loaded, r.stock_left ?? "", r.delivered ?? "", r.streets_done, r.streets_verified, r.one_side_only ?? 0, r.no_junk_mail, r.km_ridden];
   const tb = el("tbody");
   for (const r of rep || []) tb.append(el("tr", {}, ...rowsOf(r).map((v, i) => el("td", { textContent: v ?? "", className: i >= 4 ? "n" : "" }))));
   const b1 = el("div", { className: "box2" }, el("h3", { textContent: "Shifts" }),
