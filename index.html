@@ -222,7 +222,7 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)));
 const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 const isNetErr = e => !navigator.onLine || /fetch|network|load failed/i.test(e && e.message || "");
-const isRetry = e => isNetErr(e) || /jwt|token|expired|401|403|auth|session|timeout|5\d\d/i.test(((e && e.message) || "") + " " + ((e && e.code) || "") + " " + ((e && e.status) || ""));
+const isRetry = e => isNetErr(e) || /jwt|refresh token|invalid claim|PGRST30\d/i.test(((e && e.message) || "") + " " + ((e && e.code) || ""));
 
 let toastTimer;
 function toast(msg, undoFn, ms = 2600) {
