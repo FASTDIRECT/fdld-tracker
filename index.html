@@ -305,7 +305,7 @@ async function boot() {
   let prof = store.get("fdld.me", null);
   const { data, error } = await sb.from("profiles").select("*").eq("id", session.user.id).single();
   if (!error) { prof = data; store.set("fdld.me", data); }
-  if (!prof) { show("scLogin"); $("lErr").textContent = "Could not load your profile. Check signal."; return; }
+  if (!prof) { show("scLogin"); $("lErr").textContent = "Could not load your profile: " + (error ? (error.message || error.code) : "no profile row") + " (user " + session.user.email + ")"; return; }
   me = prof;
   if (!["owner", "admin", "rider"].includes(me.role)) { show("scPending"); return; }
   show("scApp"); initMap();
