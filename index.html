@@ -313,7 +313,7 @@ async function logout() {
       el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
     return;
   }
-  stopGps(); await sb.auth.signOut(); location.reload();
+  stopGps(); await disablePushForLogout(); await sb.auth.signOut(); location.reload();
 }
 $("bOut").onclick = logout; $("pOut").onclick = logout; $("pAgain").onclick = () => boot();
 
@@ -326,7 +326,7 @@ async function boot() {
   if (!prof) { show("scLogin"); $("lErr").textContent = "Could not load your profile: " + (error ? (error.message || error.code) : "no profile row") + " (user " + session.user.email + ")"; return; }
   me = prof;
   if (!["owner", "admin", "rider"].includes(me.role)) { show("scPending"); return; }
-  show("scApp"); initMap(); setTimeout(checkUnread, 3000);
+  show("scApp"); initMap(); setTimeout(checkUnread, 3000); registerSW(); setTimeout(openFromHash, 2500);
   if (me.role === "rider") riderBoot(); else adminBoot();
 }
 
@@ -731,7 +731,7 @@ async function meView() {
         el("button", { className: "plain mini", textContent: "My trail", onclick: () => showTrail(r) })),
       el("div", { className: "note", textContent: `${r.hours_worked}h · ${r.delivered != null ? fmt(r.delivered) + " delivered · " : ""}${r.streets_verified}/${r.streets_done} streets verified · ${r.no_junk_mail} No Junk Mail · ${r.km_ridden} km` })));
   }
-  P.replaceChildren(profile, statBox("Today", t.today), statBox("This week", t.week), statBox("All time", t.all), bests, badges, hist);
+  P.replaceChildren(profile, notifBox(), statBox("Today", t.today), statBox("This week", t.week), statBox("All time", t.all), bests, badges, hist);
   if (error) P.append(el("p", { className: "err", textContent: error.message }));
 }
 async function showTrail(r) {
@@ -795,6 +795,7 @@ async function chatView(channel) {
     ...chans.map(c => el("button", { className: c === CH.channel ? "go mini" : "plain mini", style: "width:auto;margin:0", textContent: chanName(c) + (CH.unread[c] && c !== CH.channel ? ` (${CH.unread[c]})` : ""), onclick: () => chatView(c) })),
     el("span", { className: "grow" }),
     el("button", { className: "plain mini", textContent: "My profile", onclick: editProfile }));
+  pushStatus().then(st => { if (st === "off" || st === "ios-browser") head.append(el("button", { className: "go mini", style: "width:auto;margin:0", textContent: "Turn on alerts", onclick: () => modal([notifBox(), el("button", { className: "close", textContent: "Close", onclick: closeModal })]) })); });
   const note = el("div", { style: "text-align:center;margin:2px 0 8px" }, el("span", { style: "background:#FFF5C4;color:#5D4B00;font-size:12px;padding:4px 10px;border-radius:8px", textContent: CH.channel === "admin" ? "Only Daniel, Ray and Kathryn can see this chat." : "Everyone on the team can see this chat." }));
   const composer = el("div", { style: "position:sticky;bottom:0;z-index:2;background:#ECE5DD;padding:8px 0 calc(env(safe-area-inset-bottom) + 10px);display:flex;gap:8px;align-items:flex-end" },
     input, el("button", { "aria-label": "Send", style: "width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;background:#2B8A3E;color:#fff;font-size:20px;flex:none", textContent: "➤", onclick: send }));
@@ -859,6 +860,61 @@ function paintUnread() {
   for (const b of $("tabs").querySelectorAll("button")) if (b.dataset.tab === "chat" || b.textContent.startsWith("Chat")) b.textContent = n ? `Chat (${n})` : "Chat";
 }
 setInterval(() => { if (document.visibilityState === "visible") checkUnread(); }, 30000);
+
+/* ================= PUSH NOTIFICATIONS ================= */
+const VAPID_PUBLIC = "BIaqNiU60UWw06dVEJP29sySshhG4cijvHaIjqW1_uhy92UK3jnsHqudfUWNoYLT-et_LbyADBFWXVsb4MwwiEg";
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const isStandalone = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+function b64ToBytes(s) { const p = "=".repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(r, c => c.charCodeAt(0)); }
+let swReg = null;
+async function registerSW() { try { if ("serviceWorker" in navigator) swReg = await navigator.serviceWorker.register("sw.js"); } catch (e) {} }
+async function pushStatus() {
+  if (isIOS() && !isStandalone()) return "ios-browser";
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return "unsupported";
+  if (Notification.permission === "denied") return "blocked";
+  const reg = swReg || await navigator.serviceWorker.getRegistration();
+  const sub = reg && await reg.pushManager.getSubscription();
+  return sub && Notification.permission === "granted" ? "on" : "off";
+}
+async function enablePush() {
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { toast("Notifications not allowed. You can turn them on in Settings."); return false; }
+    const reg = swReg || await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(VAPID_PUBLIC) });
+    const j = sub.toJSON();
+    const { error } = await sb.rpc("save_push_subscription", { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_ua: navigator.userAgent });
+    if (error) { toast(error.message); return false; }
+    toast("Notifications on for this phone"); return true;
+  } catch (e) { toast("Could not turn on notifications: " + (e.message || e)); return false; }
+}
+async function disablePushForLogout() {
+  try { const reg = swReg || await navigator.serviceWorker.getRegistration(); const sub = reg && await reg.pushManager.getSubscription();
+    if (sub) { await sb.rpc("remove_push_subscription", { p_endpoint: sub.endpoint }); await sub.unsubscribe(); } } catch (e) {}
+}
+function notifBox() {
+  const box = el("div", { className: "box2" }, el("h3", { textContent: "Notifications" }));
+  const body = el("div", { className: "note", textContent: "Checking..." }); box.append(body);
+  pushStatus().then(st => {
+    const msg = {
+      on: "On for this phone. You'll get chat messages, new jobs and alerts.",
+      off: "Off. Turn on to get chat messages, new jobs and alerts, even when the app is closed.",
+      "ios-browser": "On iPhone, first add this app to your Home Screen (Share, Add to Home Screen), then open it from there and come back here.",
+      blocked: "Blocked in your phone settings. Go to Settings, Notifications, FDLD and allow them.",
+      unsupported: "This browser can't receive notifications. Use Safari on iPhone or Chrome on Android." }[st];
+    body.textContent = msg;
+    if (st === "off") box.append(el("button", { className: "go", style: "margin-top:10px", textContent: "Turn on notifications", onclick: async () => { if (await enablePush()) { box.replaceWith(notifBox()); } } }));
+    if (st === "on") body.style.color = "#1B7A47";
+  });
+  return box;
+}
+function openFromHash() {
+  if (location.hash !== "#chat" || !me) return;
+  history.replaceState(null, "", location.pathname);
+  if (me.role === "rider") riderTab("chat"); else adminTab("chat");
+}
+window.addEventListener("hashchange", openFromHash);
 
 /* ================= ADMIN ================= */
 let A = { clients: [], suburb: null, streets: [], comps: [], pins: [], refs: {}, client: "", riders: [], suburbs: [] };
@@ -1296,6 +1352,7 @@ async function adminReports() {
 
 async function adminTeam() {
   await adminLists();
+  $("panel").append(notifBox());
   const box = el("div", { className: "box2" }, el("h3", { textContent: "Team" }),
     el("label", { style: "display:flex;gap:10px;align-items:center;font-size:16px;color:var(--ink);margin:4px 0 12px" },
       (() => { const c = el("input", { type: "checkbox", style: "width:24px;min-height:24px" }); sb.from("app_settings").select("value").eq("key", "team_board").maybeSingle().then(({ data }) => { c.checked = !!(data && data.value === true); });
