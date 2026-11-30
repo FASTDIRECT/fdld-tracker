@@ -135,6 +135,8 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
   </header>
   <div id="map"></div>
   <div id="gps" hidden>GPS</div>
+  <div id="mapBtns" hidden style="position:fixed;left:10px;top:calc(var(--toph,96px) + 44px);z-index:900;display:flex;flex-direction:column;gap:8px"><button class="plain" id="btnArea" style="background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.25);font-weight:700;min-height:40px">My area</button><button class="plain" id="btnMe" style="background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.25);font-weight:700;min-height:40px">Find me</button></div>
+  <div id="areaHint" hidden style="position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--toph,96px) + 10px);z-index:900;background:var(--navy);color:#fff;padding:6px 12px;border-radius:12px;font-size:14px;font-weight:600;box-shadow:0 1px 6px rgba(0,0,0,.25);white-space:nowrap"></div>
   <div id="sync" hidden></div>
   <div id="dock" hidden></div>
   <div id="panel" hidden></div>
@@ -339,6 +341,23 @@ const isMain = s => MAIN_ROADS.includes(s.road_class || "");
 const loadedOf = () => (shift && shift.loaded_confirmed != null) ? shift.loaded_confirmed : job.stock_loaded;
 const niceSub = id => String(id).toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
 const doneOk = d => d.pending || d.verified || d.approved_by;
+function jobBounds() {
+  let a = 90, b = 180, c = -90, d = -180;
+  for (const s of R.streets) { a = Math.min(a, s.bb[0]); b = Math.min(b, s.bb[1]); c = Math.max(c, s.bb[2]); d = Math.max(d, s.bb[3]); }
+  return R.streets.length ? L.latLngBounds([a, b], [c, d]) : null;
+}
+function fitJobArea() { const bd = jobBounds(); if (bd && map) { map.invalidateSize(); map.fitBounds(bd, { padding: [20, 20] }); } }
+function distToArea() {
+  const bd = jobBounds(); if (!bd || !pos) return null;
+  if (bd.contains(pos)) return 0;
+  const n = nearestStreet(R.streets, pos); return n ? n.dist : null;
+}
+function updateAreaHint() {
+  const h = $("areaHint"); if (!h) return;
+  const d = distToArea();
+  if (d === null || d < 800 || R.tab && R.tab !== "today") { h.hidden = true; return; }
+  h.textContent = `${R.subName} is ${(d / 1000).toFixed(1)} km away`; h.hidden = false;
+}
 function bbox(lines) { let a = 90, b = 180, c = -90, d = -180; for (const l of lines) for (const p of l) { a = Math.min(a, p[0]); c = Math.max(c, p[0]); b = Math.min(b, p[1]); d = Math.max(d, p[1]); } return [a, b, c, d]; }
 
 async function riderBoot() {
@@ -368,6 +387,12 @@ async function riderBoot() {
   drawOutline(outlines);
   await refreshRiderData();
   renderRider();
+  fitJobArea();
+  $("mapBtns").hidden = false;
+  $("btnArea").onclick = () => fitJobArea();
+  $("btnMe").onclick = () => { if (pos) map.setView(pos, Math.max(map.getZoom(), 17)); else toast("Waiting for GPS"); };
+  if (!R.streets.length) toast(`No streets loaded for ${R.subName}. Ask the office to load the suburb.`, null, 8000);
+  updateAreaHint();
   clearInterval(flushTimer); flushTimer = setInterval(flushAll, 15000); flushAll();
 }
 const one = x => Array.isArray(x) ? x[0] || null : x || null;
@@ -583,7 +608,7 @@ function startGps() {
   watchId = navigator.geolocation.watchPosition(p => {
     pos = [p.coords.latitude, p.coords.longitude]; posAcc = Math.round(p.coords.accuracy);
     $("gps").textContent = `GPS ±${posAcc} m`;
-    if (!extraLayer._me) { extraLayer._me = L.circleMarker(pos, { radius: 8, color: "#fff", weight: 3, fillColor: "#1E6FD9", fillOpacity: 1, interactive: false }).addTo(extraLayer); map.setView(pos, Math.max(map.getZoom(), 16)); }
+    if (!extraLayer._me) { extraLayer._me = L.circleMarker(pos, { radius: 8, color: "#fff", weight: 3, fillColor: "#1E6FD9", fillOpacity: 1, interactive: false }).addTo(extraLayer); const dA = job ? distToArea() : null; if (!job || (dA !== null && dA < 800)) map.setView(pos, Math.max(map.getZoom(), 16)); }
     else extraLayer._me.setLatLng(pos);
     if (shift && !shift.ended_at && !shift.paused_since) {
       const now = Date.now();
@@ -593,7 +618,7 @@ function startGps() {
       }
       if (posAcc <= 35) trackCoverage();
     }
-    if (job && R.streets.length) { const prev = R.nextKey; computeNext(); if (prev !== R.nextKey) restyleRider(); }
+    if (job && R.streets.length) { const prev = R.nextKey; computeNext(); if (prev !== R.nextKey) restyleRider(); updateAreaHint(); }
   }, () => { $("gps").textContent = "GPS blocked. Allow location in Settings."; }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 });
 }
 function stopGps() { if (watchId !== null) navigator.geolocation.clearWatch(watchId); watchId = null; releaseWake(); }
@@ -634,7 +659,7 @@ function riderTabs() {
   sizeTop();
 }
 function riderTab(k) {
-  R.tab = k; riderTabs(); closeSheet(); clearInterval(CH.timer); CH.timer = null; paintUnread(); $("panel").style.paddingBottom = ""; $("panel").style.background = ""; $("panel").style.background = "";
+  R.tab = k; riderTabs(); closeSheet(); $("mapBtns").hidden = k !== "today" || !job; updateAreaHint(); clearInterval(CH.timer); CH.timer = null; paintUnread(); $("panel").style.paddingBottom = ""; $("panel").style.background = ""; $("panel").style.background = "";
   if (k === "today") { $("panel").hidden = true; if (trailLayer) trailLayer.clearLayers(); if (job) renderRider(); else riderBoot(); return; }
   $("panel").hidden = false; $("dock").hidden = true; $("panel").replaceChildren(el("p", { className: "note", textContent: "Loading..." })); sizeTop();
   ({ me: meView, team: teamView, chat: () => chatView() })[k]();
