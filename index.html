@@ -130,7 +130,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
     </div>
     <div class="bar" id="barWrap"><div id="barFill"></div></div>
     <div class="tabs" id="tabs" hidden>
-      <button data-tab="map" class="on">Map</button><button data-tab="jobs">Jobs</button><button data-tab="clients">Clients</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button>
+      <button data-tab="live" class="on">Live</button><button data-tab="map">Map</button><button data-tab="jobs">Jobs</button><button data-tab="clients">Clients</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button>
     </div>
   </header>
   <div id="map"></div>
@@ -418,7 +418,7 @@ function renderRider() {
   if (!shift) {
     dock.replaceChildren(
       el("p", { className: "note", style: "margin:0 0 8px", textContent: `${fmt(job.stock_loaded)} ${job.client} assigned. Tap Start work, or tap your first street and press Start work here.` }),
-      el("button", { className: "start", textContent: "Start work", onclick: startWork }));
+      el("button", { className: "start", textContent: "Start work", onclick: () => startWork() }));
   } else if (shift.ended_at) {
     dock.replaceChildren(el("p", { style: "margin:0", textContent: `Shift finished. ${hhmm(workedSeconds(shift, Date.now()))} worked, ${fmt(loadedOf() - shift.stock_left)} delivered, ${fmt(shift.stock_left)} left on the bike. Thanks!` }));
     stopGps();
@@ -439,17 +439,19 @@ function renderRider() {
 async function rpc(fn, args) { const { data, error } = await sb.rpc(fn, args); if (error) throw error; return data; }
 async function reloadShift() { const { data } = await sb.from("shifts").select("*").eq("job_id", job.id).maybeSingle(); if (data) shift = data; }
 
-function startWork() {
+function startWork(startSt) {
   if (!pos) { toast("Waiting for GPS. Allow location and stand outside."); startGps(); return; }
+  if (!startSt) { const n = nearestStreet(R.streets, pos); if (n && n.dist < 80) startSt = n.street; }
   const inp = el("input", { type: "number", inputMode: "numeric", min: 0, value: job.stock_loaded });
   const err = el("div", { className: "err" });
   modal([el("h3", { textContent: "Ready to start?" }),
     el("p", { className: "note", textContent: `Assigned: ${fmt(job.stock_loaded)} ${job.client}. Enter what is actually on the bike.` }),
+    el("p", { style: "margin:10px 0 0;font-weight:700", textContent: startSt ? `Starting on ${startSt.name}` : "Start street: not near a job street yet (that's OK)" }),
     el("label", { textContent: "Items loaded on the bike" }), inp, err,
     el("button", { className: "go", textContent: "Start work", onclick: async () => {
       const n = parseInt(inp.value, 10);
       if (isNaN(n) || n < 0 || n > 100000) { err.textContent = "Enter how many are on the bike."; return; }
-      try { await rpc("start_shift", { p_job: job.id, p_device: navigator.userAgent.slice(0, 120), p_loaded: n }); await reloadShift(); closeModal(); keepAwake(); renderRider(); toast("Clocked on. Ride safe."); }
+      try { await rpc("start_shift", { p_job: job.id, p_device: navigator.userAgent.slice(0, 120), p_loaded: n, p_start_street: startSt ? startSt.key : null, p_start_suburb: startSt ? startSt.suburb_id : null }); await reloadShift(); closeModal(); keepAwake(); renderRider(); toast("Clocked on. Ride safe."); }
       catch (e) { err.textContent = isNetErr(e) ? "No signal. Try again in a moment." : e.message; }
     } }),
     el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
@@ -486,7 +488,7 @@ function tapStreet(s) {
   if (working && !d && main) acts.push(el("div", { className: "duo", style: "margin-top:0" }, bigBtn("One side done", () => completeStreet(s, "one"), "plain"), bigBtn("Both sides done", () => completeStreet(s, "both"))));
   if (working && !d && !main) acts.push(el("button", { className: "done", textContent: "Street complete", onclick: () => completeStreet(s, "both") }));
   if (working && d && d.sides === "one") acts.push(el("button", { className: "done", textContent: "Other side done", onclick: () => completeStreet(s, "both") }));
-  if (!shift) acts.push(el("button", { className: "start", textContent: "Start work here", onclick: () => { closeSheet(); startWork(); } }));
+  if (!shift) acts.push(el("button", { className: "start", textContent: "Start work here", onclick: () => { closeSheet(); startWork(s); } }));
   if (shift && shift.paused_since) body.push(el("div", { style: "margin-top:6px", textContent: "Shift is paused. Tap Resume first." }));
   openSheet(s.name, body, acts);
 }
@@ -627,8 +629,8 @@ async function adminBoot() {
   $("tTitle").textContent = `FDLD Control · ${me.full_name || ""}`; $("tSub").textContent = me.role === "owner" ? "Owner" : "Admin";
   $("tBig").textContent = ""; $("tSmall").textContent = "";
   for (const b of $("tabs").children) b.onclick = () => adminTab(b.dataset.tab);
-  sizeTop(); await adminLists(); adminTab("map");
-  setInterval(() => { if (!$("panel").hidden) return; liveRiders(); }, 30000);
+  sizeTop(); await adminLists(); adminTab("live");
+  setInterval(() => { if (!$("panel").hidden || A.tab !== "map") return; liveRiders(); }, 30000);
 }
 async function adminLists() {
   const { data: s } = await sb.from("suburbs").select("id,name").order("name"); A.suburbs = s || [];
@@ -638,8 +640,9 @@ async function adminLists() {
 const clientNames = () => A.clients ? A.clients.filter(c => c.active).map(c => c.name) : CLIENTS;
 function adminTab(t, arg) {
   for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === t);
-  closeSheet(); $("dock").hidden = t !== "map"; sizeTop();
-  if (t === "map") { $("panel").hidden = true; adminMap(); return; }
+  closeSheet(); A.tab = t; clearInterval(A.liveTimer); $("dock").hidden = !(t === "map" || t === "live"); sizeTop();
+  if (t === "live") { $("panel").hidden = true; adminLive(); A.liveTimer = setInterval(() => { if (A.tab === "live") adminLive(true); }, 15000); return; }
+  if (t === "map") { $("panel").hidden = true; extraLayer.clearLayers(); if (A.suburb) openSuburb(A.suburb); adminMap(); return; }
   $("panel").hidden = false; $("panel").replaceChildren();
   ({ jobs: adminJobs, clients: adminClients, reports: adminReports, team: adminTeam })[t](arg);
 }
@@ -755,6 +758,84 @@ async function liveRiders() {
       L.circleMarker([g[0].lat, g[0].lon], { radius: 7, color: "#fff", weight: 2, fillColor: "#0B2545", fillOpacity: 1 }).addTo(extraLayer);
     }
   }
+}
+
+/* ---------- LIVE: where every working rider is right now ---------- */
+async function adminLive(isRefresh) {
+  const { data: open, error } = await sb.from("shifts")
+    .select("id,rider_id,started_at,paused_since,paused_seconds,start_street,loaded_confirmed,jobs(id,client,suburb_id,extra_suburbs,stock_loaded)")
+    .is("ended_at", null).order("started_at");
+  if (A.tab !== "live") return;
+  const dock = $("dock"); dock.hidden = false;
+  if (error) { dock.replaceChildren(el("p", { className: "err", textContent: error.message })); sizeTop(); return; }
+  const riders = [];
+  for (const sh of open || []) {
+    const j = one(sh.jobs) || {};
+    const [{ data: g }, { data: comps }, { count: njm }] = await Promise.all([
+      sb.from("gps_points").select("lat,lon,t").eq("shift_id", sh.id).order("t", { ascending: false }).limit(2000),
+      sb.from("street_completions").select("street_key,suburb_id,verified,approved_by,sides").eq("shift_id", sh.id),
+      sb.from("no_junk_mail").select("id", { count: "exact", head: true }).eq("shift_id", sh.id).eq("status", "active")]);
+    const pts = (g || []).slice().reverse();
+    const last = pts.at(-1) || null;
+    const subs = [j.suburb_id, ...(j.extra_suburbs || [])].filter(Boolean);
+    let streets = [];
+    for (const id of subs) { try { const pk = await loadStreets(id); for (const st of pk.streets) streets.push({ ...st, suburb_id: id }); } catch (e) {} }
+    let onStreet = null;
+    if (last && streets.length) { const n = nearestStreet(streets, [last.lat, last.lon]); if (n && n.dist < 50) onStreet = n.street.name; }
+    riders.push({ sh, j, pts, last, comps: comps || [], njm: njm || 0, streets, subs, onStreet });
+  }
+  if (A.tab !== "live") return;
+  if (!A.liveSel || !riders.find(r => r.sh.id === A.liveSel)) A.liveSel = riders[0] ? riders[0].sh.id : null;
+  const sel = riders.find(r => r.sh.id === A.liveSel);
+
+  // map: selected rider's streets coloured by progress, every rider's trail and position
+  extraLayer.clearLayers(); pinLayer.clearLayers();
+  if (sel) {
+    const done = {}; for (const c of sel.comps) done[c.suburb_id + "|" + c.street_key] = c;
+    drawStreets(sel.streets, st => { const d = done[st.suburb_id + "|" + st.key]; if (!d) return "#E5484D"; if (!(d.verified || d.approved_by)) return "#F08C00"; return d.sides === "one" ? "#8FD19E" : "#2FA66A"; }, st => {
+      const d = done[st.suburb_id + "|" + st.key];
+      openSheet(st.name, [el("div", { textContent: d ? (d.sides === "one" ? "One side done today" : "Done today") + (d.verified || d.approved_by ? "" : ", GPS check failed") : "Not done yet" })], []);
+    }, st => st.suburb_id + "|" + st.key);
+  } else streetLayer.clearLayers();
+  for (const r of riders) {
+    if (r.pts.length > 1) L.polyline(r.pts.map(p => [p.lat, p.lon]), { color: r === sel ? "#1E6FD9" : "#7A8794", weight: r === sel ? 4 : 2, opacity: .8, interactive: false }).addTo(extraLayer);
+    if (r.last) {
+      const mins = Math.round((Date.now() - Date.parse(r.last.t)) / 60000);
+      L.circleMarker([r.last.lat, r.last.lon], { radius: r === sel ? 10 : 7, color: "#fff", weight: 3, fillColor: mins > 5 ? "#98A2AD" : "#1E6FD9", fillOpacity: 1, interactive: false }).addTo(extraLayer)
+        .bindTooltip(riderName(r.sh.rider_id), { permanent: true, direction: "top", className: "rider" });
+    }
+  }
+  if (sel && sel.last && (!isRefresh || A.liveFollow)) map.setView([sel.last.lat, sel.last.lon], Math.max(map.getZoom(), 16));
+
+  // header
+  $("barWrap").hidden = true;
+  $("tTitle").textContent = riders.length ? `Live · ${riders.length} rider${riders.length > 1 ? "s" : ""} working` : "Live";
+  $("tSub").textContent = `Updates every 15 seconds · ${new Date().toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}`;
+  $("tBig").textContent = ""; $("tSmall").textContent = "";
+
+  // rider cards
+  const cards = el("div", { style: "max-height:42vh;overflow:auto" });
+  if (!riders.length) cards.append(el("p", { className: "note", style: "margin:4px 0", textContent: "No riders working right now. Riders appear here as soon as they tap Start work." }));
+  for (const r of riders) {
+    const mins = r.last ? Math.round((Date.now() - Date.parse(r.last.t)) / 60000) : null;
+    const status = r.sh.paused_since ? ["Paused", "p-grey"] : mins === null ? ["Waiting for GPS", "p-grey"] : mins > 5 ? [`No signal ${mins} min`, "p-red"] : ["Working", "p-green"];
+    const full = r.comps.filter(c => c.sides !== "one").length;
+    const started = new Date(r.sh.started_at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+    const card = el("div", { style: `padding:10px 12px;border-radius:12px;margin-bottom:8px;cursor:pointer;border:2px solid ${r === sel ? "#1E6FD9" : "var(--line)"}`, onclick: () => { A.liveSel = r.sh.id; A.liveFollow = true; adminLive(); } },
+      el("div", { className: "row" },
+        el("b", { className: "grow", textContent: `${riderName(r.sh.rider_id)} · ${r.j.client || ""}` }),
+        el("span", { className: "pill " + status[1], textContent: status[0] })),
+      el("div", { style: "font-weight:600;margin-top:4px", textContent: r.onStreet ? `On ${r.onStreet}` + (mins !== null ? ` · ${mins <= 0 ? "just now" : mins + " min ago"}` : "") : (r.last ? `Near ${r.subs.map(niceSub).join(" / ")} · ${mins} min ago` : "No location yet") }),
+      el("div", { className: "note", textContent: `Started ${started}${r.sh.start_street ? " on " + r.sh.start_street : ""} · ${hhmm(workedSeconds(r.sh, Date.now()))} worked` }),
+      el("div", { className: "note", textContent: `${full} streets done${r.comps.length > full ? ` (+${r.comps.length - full} one side)` : ""} · ${r.njm} No Junk Mail · ${fmt(r.sh.loaded_confirmed ?? r.j.stock_loaded)} on bike` }));
+    cards.append(card);
+  }
+  dock.replaceChildren(cards, el("div", { className: "legend", style: "margin-top:6px" },
+    el("span", {}, el("i", { className: "dot", style: "background:#1E6FD9" }), "Today's trail"),
+    el("span", {}, el("i", { className: "dot", style: "background:#2FA66A" }), "Done"),
+    el("span", {}, el("i", { className: "dot", style: "background:#E5484D" }), "To do")));
+  sizeTop();
+  map.once("dragstart", () => { A.liveFollow = false; });
 }
 
 async function importSuburb(name, quiet) {
