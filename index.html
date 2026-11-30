@@ -130,7 +130,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
     </div>
     <div class="bar" id="barWrap"><div id="barFill"></div></div>
     <div class="tabs" id="tabs" hidden>
-      <button data-tab="live" class="on">Live</button><button data-tab="map">Map</button><button data-tab="jobs">Jobs</button><button data-tab="clients">Clients</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button>
+      <button data-tab="live" class="on">Live</button><button data-tab="map">Map</button><button data-tab="jobs">Jobs</button><button data-tab="clients">Clients</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button><button data-tab="chat">Chat</button>
     </div>
   </header>
   <div id="map"></div>
@@ -326,7 +326,7 @@ async function boot() {
   if (!prof) { show("scLogin"); $("lErr").textContent = "Could not load your profile: " + (error ? (error.message || error.code) : "no profile row") + " (user " + session.user.email + ")"; return; }
   me = prof;
   if (!["owner", "admin", "rider"].includes(me.role)) { show("scPending"); return; }
-  show("scApp"); initMap();
+  show("scApp"); initMap(); setTimeout(checkUnread, 3000);
   if (me.role === "rider") riderBoot(); else adminBoot();
 }
 
@@ -630,14 +630,14 @@ window.addEventListener("online", () => flushAll());
 let trailLayer = null;
 function riderTabs() {
   const t = $("tabs"); t.hidden = false;
-  t.replaceChildren(...[["today", "Today"], ["me", "Me"], ["team", "Team"]].map(([k, l]) => el("button", { textContent: l, className: k === (R.tab || "today") ? "on" : "", onclick: () => riderTab(k) })));
+  t.replaceChildren(...[["today", "Today"], ["me", "Me"], ["team", "Team"], ["chat", "Chat"]].map(([k, l]) => el("button", { textContent: l, className: k === (R.tab || "today") ? "on" : "", onclick: () => riderTab(k) })));
   sizeTop();
 }
 function riderTab(k) {
-  R.tab = k; riderTabs(); closeSheet();
+  R.tab = k; riderTabs(); closeSheet(); clearInterval(CH.timer); CH.timer = null; paintUnread(); $("panel").style.paddingBottom = "";
   if (k === "today") { $("panel").hidden = true; if (trailLayer) trailLayer.clearLayers(); if (job) renderRider(); else riderBoot(); return; }
   $("panel").hidden = false; $("dock").hidden = true; $("panel").replaceChildren(el("p", { className: "note", textContent: "Loading..." })); sizeTop();
-  (k === "me" ? meView : teamView)();
+  ({ me: meView, team: teamView, chat: () => chatView() })[k]();
 }
 const avatarEl = (p, size = 72) => {
   const ok = p && p.avatar && String(p.avatar).startsWith("data:image/");
@@ -760,6 +760,80 @@ async function teamView() {
   P.replaceChildren(box);
 }
 
+/* ================= CHAT ================= */
+const CH = { channel: null, lastId: 0, timer: null, unread: {} };
+const chatChannels = () => (me && ["owner", "admin"].includes(me.role)) ? ["admin", "team"] : ["team"];
+const chanName = c => c === "admin" ? "Admin chat" : "Team chat";
+const seenKey = c => `fdld.seen.${me.id}.${c}`;
+async function chatView(channel) {
+  clearInterval(CH.timer);
+  const chans = chatChannels();
+  CH.channel = chans.includes(channel) ? channel : (CH.channel && chans.includes(CH.channel) ? CH.channel : chans[0]);
+  CH.lastId = 0;
+  const P = $("panel");
+  const list = el("div", { id: "chatList", style: "display:flex;flex-direction:column;gap:8px;padding-bottom:12px" });
+  const input = el("input", { placeholder: `Message ${chanName(CH.channel).toLowerCase()}`, maxLength: 1000, enterKeyHint: "send" });
+  const send = async () => {
+    const body = input.value.trim(); if (!body) return;
+    input.value = ""; input.focus();
+    const { error } = await sb.from("messages").insert({ channel: CH.channel, body });
+    if (error) { input.value = body; toast(isNetErr(error) ? "No signal. Try again." : error.message); return; }
+    await chatFetch();
+  };
+  input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); send(); } });
+  const head = el("div", { className: "row", style: "gap:8px;margin-bottom:10px;flex-wrap:wrap" },
+    ...chans.map(c => el("button", { className: c === CH.channel ? "go mini" : "plain mini", style: "width:auto;margin:0", textContent: chanName(c) + (CH.unread[c] && c !== CH.channel ? ` (${CH.unread[c]})` : ""), onclick: () => chatView(c) })),
+    el("span", { className: "note", textContent: CH.channel === "admin" ? "Only Daniel, Ray and Kathryn see this." : "Everyone on the team sees this." }));
+  P.style.paddingBottom = "0";
+  const composer = el("div", { style: "position:sticky;bottom:0;background:#F6F8FA;padding:10px 0 calc(env(safe-area-inset-bottom) + 12px);display:flex;gap:8px;border-top:1px solid var(--line)" },
+    input, el("button", { className: "go", style: "width:auto;margin:0;padding:0 18px", textContent: "Send", onclick: send }));
+  P.replaceChildren(head, list, composer);
+  await chatFetch();
+  CH.timer = setInterval(chatFetch, 6000);
+}
+async function chatFetch() {
+  const list = $("chatList"); if (!list || !CH.channel) return;
+  let q = sb.from("messages").select("id,sender_id,sender_name,sender_role,body,created_at").eq("channel", CH.channel);
+  q = CH.lastId ? q.gt("id", CH.lastId).order("id", { ascending: true }).limit(200) : q.order("id", { ascending: false }).limit(100);
+  const { data, error } = await q;
+  if (error || !data) return;
+  const rows = CH.lastId ? data : data.slice().reverse();
+  if (!rows.length && !CH.lastId && !list.children.length) list.append(el("p", { className: "note", textContent: "No messages yet. Say hi." }));
+  const atBottom = $("panel").scrollTop + $("panel").clientHeight >= $("panel").scrollHeight - 80;
+  let lastDay = list.dataset.lastDay || "";
+  for (const m of rows) {
+    if (list.firstChild && list.firstChild.tagName === "P") list.firstChild.remove();
+    const day = new Date(m.created_at).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
+    if (day !== lastDay) { list.append(el("div", { className: "note", style: "text-align:center;margin:6px 0", textContent: day })); lastDay = day; }
+    const mine = m.sender_id === me.id;
+    const tag = m.sender_role === "owner" ? " · Owner" : m.sender_role === "admin" ? " · Admin" : "";
+    list.append(el("div", { style: `align-self:${mine ? "flex-end" : "flex-start"};max-width:82%` },
+      el("div", { className: "note", style: `font-size:12px;margin:0 6px 2px;text-align:${mine ? "right" : "left"}`, textContent: `${mine ? "You" : m.sender_name || "Someone"}${tag} · ${new Date(m.created_at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}` }),
+      el("div", { style: `padding:10px 14px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere;background:${mine ? "var(--orange)" : "#fff"};color:${mine ? "#fff" : "var(--ink)"};border:${mine ? "0" : "1px solid var(--line)"}`, textContent: m.body })));
+    CH.lastId = Math.max(CH.lastId, m.id);
+  }
+  list.dataset.lastDay = lastDay;
+  if (rows.length) {
+    store.set(seenKey(CH.channel), new Date().toISOString()); CH.unread[CH.channel] = 0; paintUnread();
+    if (atBottom || rows.length === data.length) $("panel").scrollTop = $("panel").scrollHeight;
+  }
+}
+async function checkUnread() {
+  if (!me || !["owner", "admin", "rider"].includes(me.role)) return;
+  for (const c of chatChannels()) {
+    if (c === CH.channel && CH.timer) continue;
+    const since = store.get(seenKey(c), "1970-01-01T00:00:00Z");
+    const { count } = await sb.from("messages").select("id", { count: "exact", head: true }).eq("channel", c).gt("created_at", since).neq("sender_id", me.id);
+    CH.unread[c] = count || 0;
+  }
+  paintUnread();
+}
+function paintUnread() {
+  const n = Object.values(CH.unread).reduce((a, b) => a + (b || 0), 0);
+  for (const b of $("tabs").querySelectorAll("button")) if (b.dataset.tab === "chat" || b.textContent.startsWith("Chat")) b.textContent = n ? `Chat (${n})` : "Chat";
+}
+setInterval(() => { if (document.visibilityState === "visible") checkUnread(); }, 30000);
+
 /* ================= ADMIN ================= */
 let A = { clients: [], suburb: null, streets: [], comps: [], pins: [], refs: {}, client: "", riders: [], suburbs: [] };
 async function adminBoot() {
@@ -778,11 +852,11 @@ async function adminLists() {
 const clientNames = () => A.clients ? A.clients.filter(c => c.active).map(c => c.name) : CLIENTS;
 function adminTab(t, arg) {
   for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === t);
-  closeSheet(); A.tab = t; clearInterval(A.liveTimer); $("dock").hidden = !(t === "map" || t === "live"); sizeTop();
+  closeSheet(); A.tab = t; clearInterval(A.liveTimer); clearInterval(CH.timer); CH.timer = null; $("panel").style.paddingBottom = ""; $("dock").hidden = !(t === "map" || t === "live"); sizeTop();
   if (t === "live") { $("panel").hidden = true; adminLive(); A.liveTimer = setInterval(() => { if (A.tab === "live") adminLive(true); }, 15000); return; }
   if (t === "map") { $("panel").hidden = true; extraLayer.clearLayers(); if (A.suburb) openSuburb(A.suburb); adminMap(); return; }
   $("panel").hidden = false; $("panel").replaceChildren();
-  ({ jobs: adminJobs, clients: adminClients, reports: adminReports, team: adminTeam })[t](arg);
+  ({ jobs: adminJobs, clients: adminClients, reports: adminReports, team: adminTeam, chat: () => chatView() })[t](arg);
 }
 
 function suburbSelect(value, onChange) {
@@ -1056,7 +1130,9 @@ async function adminJobs(arg) {
   }
   list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", "Booked by", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
   if (!(jobs || []).length) list.append(el("p", { className: "note", textContent: "No upcoming jobs." }));
-  $("panel").append(form, list);
+  form.hidden = !arg;
+  const newBtn = el("button", { className: "go", style: "margin:0 0 12px", textContent: arg ? "Hide new job form" : "+ New job", onclick: () => { form.hidden = !form.hidden; newBtn.textContent = form.hidden ? "+ New job" : "Hide new job form"; if (!form.hidden) form.scrollIntoView({ behavior: "smooth" }); } });
+  $("panel").append(newBtn, form, list);
 }
 
 const fmt = n => Number(n || 0).toLocaleString("en-AU");
