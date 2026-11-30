@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0B2545">
+<title>FDLD Street Tracker</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+/* VOICE: calm field tool. IDEA: a street map you colour in. PICTURE: the map, full screen.
+   COLOUR: navy bars, FDLD orange accent, red/yellow/green streets. TYPE: system UI. LAYOUT: bar, map, bottom sheet. */
+:root{--navy:#0B2545;--orange:#F26A21;--red:#E5484D;--green:#2FA66A;--yellow:#F2B705;--ink:#14202B;--muted:#5D6B78;--bg:#fff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+#top{position:fixed;top:0;left:0;right:0;z-index:1000;background:var(--navy);color:#fff;padding:calc(env(safe-area-inset-top) + 8px) 12px 10px}
+.row{display:flex;align-items:center;gap:10px}
+.title{flex:1;min-width:0}
+#subName{font-weight:700;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#subStats{font-size:13px;opacity:.8}
+#pct{font-size:30px;font-weight:800;color:var(--orange);font-variant-numeric:tabular-nums}
+.bar{height:6px;background:rgba(255,255,255,.18);border-radius:3px;margin-top:8px;overflow:hidden}
+#barFill{height:100%;width:0;background:var(--green);transition:width .4s}
+button{font:inherit;border:0;border-radius:12px;min-height:44px;padding:0 14px;cursor:pointer}
+.ghost{background:rgba(255,255,255,.14);color:#fff}
+#map{position:fixed;left:0;right:0;bottom:0;top:var(--toph,92px)}
+#locBtn{position:fixed;right:12px;bottom:calc(env(safe-area-inset-bottom) + 18px);z-index:900;background:#fff;color:var(--navy);box-shadow:0 2px 10px rgba(0,0,0,.25);font-weight:600}
+#gps{position:fixed;left:12px;bottom:calc(env(safe-area-inset-bottom) + 24px);z-index:900;background:rgba(255,255,255,.92);padding:4px 10px;border-radius:10px;font-size:13px;color:var(--muted)}
+#sheet{position:fixed;left:0;right:0;bottom:0;z-index:1100;background:#fff;border-radius:18px 18px 0 0;box-shadow:0 -4px 24px rgba(0,0,0,.2);padding:16px 16px calc(env(safe-area-inset-bottom) + 16px)}
+#sheet h2{margin:0 0 2px;font-size:22px}
+#sheet .meta{color:var(--muted);font-size:14px;margin-bottom:14px}
+.acts{display:grid;grid-template-columns:2fr 1fr;gap:10px}
+.done{background:var(--green);color:#fff;font-weight:700;font-size:20px;min-height:64px}
+.skip{background:#EEF1F4;color:var(--ink);font-weight:600}
+.undo{background:#EEF1F4;color:var(--ink)}
+.close{background:none;color:var(--muted);width:100%;margin-top:6px}
+#panel{position:fixed;inset:0;z-index:1200;background:#fff;overflow:auto;padding:calc(env(safe-area-inset-top) + 14px) 16px 40px}
+#panel h3{margin:22px 0 8px;font-size:15px;color:var(--muted);font-weight:600}
+input[type=text]{font:inherit;font-size:16px;width:100%;min-height:48px;border:1.5px solid #CCD3DA;border-radius:12px;padding:0 12px}
+.go{background:var(--orange);color:#fff;font-weight:700}
+.line{display:flex;gap:8px}
+.sub{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;border:1px solid #E3E8ED;border-radius:12px;margin-bottom:8px}
+.sub b{display:block}
+.sub small{color:var(--muted)}
+.sub .p{font-weight:800;color:var(--green);font-size:18px}
+.danger{background:#FDECEC;color:#B42318}
+.plain{background:#EEF1F4;color:var(--ink)}
+.note{font-size:13px;color:var(--muted)}
+#toast{position:fixed;left:50%;top:calc(var(--toph,92px) + 12px);transform:translateX(-50%);z-index:1300;background:var(--ink);color:#fff;padding:10px 16px;border-radius:12px;font-size:15px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw;text-align:center}
+#toast.on{opacity:1}
+#loading{position:fixed;inset:0;z-index:1250;background:rgba(11,37,69,.72);color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;text-align:center;padding:24px}
+.legend{display:flex;gap:14px;font-size:13px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
+.dot{display:inline-block;width:12px;height:4px;border-radius:2px;margin-right:5px;vertical-align:middle}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header id="top">
+  <div class="row">
+    <button class="ghost" id="menuBtn" aria-label="Suburbs and settings">Suburbs</button>
+    <div class="title"><div id="subName">FDLD Street Tracker</div><div id="subStats">Loading</div></div>
+    <div id="pct">0%</div>
+  </div>
+  <div class="bar"><div id="barFill"></div></div>
+</header>
+
+<div id="map"></div>
+<div id="gps">GPS off</div>
+<button id="locBtn">Find me</button>
+
+<div id="sheet" hidden>
+  <h2 id="sName"></h2>
+  <div class="meta" id="sMeta"></div>
+  <div class="acts">
+    <button class="done" id="bDone">Street done</button>
+    <button class="skip" id="bSkip">No access</button>
+  </div>
+  <button class="undo" id="bUndo" hidden style="width:100%;margin-top:10px">Undo, mark not done</button>
+  <button class="close" id="bClose">Close</button>
+</div>
+
+<div id="panel" hidden>
+  <div class="row"><h2 style="margin:0;flex:1">Suburbs</h2><button class="plain" id="pClose">Back to map</button></div>
+
+  <h3>Load any Victorian suburb</h3>
+  <div class="line"><input type="text" id="qSub" placeholder="e.g. Williamstown" autocomplete="off"><button class="go" id="qGo">Load</button></div>
+  <p class="note">Streets come live from OpenStreetMap the first time, then stay saved on this phone.</p>
+
+  <h3>Client for today's drops</h3>
+  <input type="text" id="client" placeholder="e.g. Fast Direct Plumbing">
+  <p class="note">Every street you tick is stamped with this client and the time.</p>
+
+  <h3>Your suburbs</h3>
+  <div id="subList"></div>
+
+  <h3>Backup</h3>
+  <div class="line"><button class="plain" id="exp" style="flex:1">Download backup</button><label class="plain" style="flex:1;display:flex;align-items:center;justify-content:center;border-radius:12px;min-height:44px;cursor:pointer">Restore<input type="file" id="imp" accept="application/json" hidden></label></div>
+  <p class="note">Progress is saved on this phone only (test version). Download a backup at the end of each day.</p>
+
+  <div class="legend"><span><i class="dot" style="background:var(--red)"></i>To do</span><span><i class="dot" style="background:var(--yellow)"></i>Next</span><span><i class="dot" style="background:var(--green)"></i>Done</span><span><i class="dot" style="background:#98A2AD"></i>No access</span></div>
+  <p class="note" style="margin-top:18px">Map and street data © OpenStreetMap contributors (ODbL). Test version, not for client reporting.</p>
+</div>
+
+<div id="loading" hidden></div>
+<div id="toast"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+// CORE START (pure functions, unit tested)
+const ROAD_TYPES = "residential|living_street|unclassified|tertiary|secondary|primary|road";
+function buildQuery(name) {
+  const safe = name.trim().replace(/[\\^$.*+?()[\]{}|"]/g, "");
+  return `[out:json][timeout:90];
+rel["boundary"="administrative"]["admin_level"~"^(9|10)$"]["name"~"^${safe}$",i](-39.25,140.9,-33.95,150.05)->.r;
+.r out geom;
+.r map_to_area->.a;
+way(area.a)["highway"~"^(${ROAD_TYPES})$"]["name"];
+out geom;`;
+}
+function metres(a, b) {
+  const R = 6371000, toR = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * toR, dLon = (b[1] - a[1]) * toR;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * toR) * Math.cos(b[0] * toR) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function parseOverpass(json) {
+  const els = json.elements || [];
+  const rel = els.find(e => e.type === "relation");
+  if (!rel) return null;
+  const outline = (rel.members || []).filter(m => m.type === "way" && m.role === "outer" && m.geometry)
+    .map(m => m.geometry.map(p => [p.lat, p.lon]));
+  const streets = {};
+  for (const w of els) {
+    if (w.type !== "way" || !w.geometry || !w.tags || !w.tags.name) continue;
+    const key = w.tags.name.toUpperCase();
+    const line = w.geometry.map(p => [p.lat, p.lon]);
+    let len = 0;
+    for (let i = 1; i < line.length; i++) len += metres(line[i - 1], line[i]);
+    if (!streets[key]) streets[key] = { name: w.tags.name, len: 0, lines: [] };
+    streets[key].lines.push(line);
+    streets[key].len += len;
+  }
+  return { name: rel.tags && rel.tags.name ? rel.tags.name : "", outline, streets };
+}
+function progress(geo, status) {
+  let total = 0, done = 0, nDone = 0, nSkip = 0;
+  const keys = Object.keys(geo.streets);
+  for (const k of keys) {
+    total += geo.streets[k].len;
+    const s = status[k];
+    if (s && s.s === "done") { done += geo.streets[k].len; nDone++; }
+    if (s && s.s === "skip") nSkip++;
+  }
+  return { pct: total ? Math.round(done / total * 100) : 0, nDone, nSkip, nAll: keys.length, kmDone: done / 1000, kmAll: total / 1000 };
+}
+function nearestTodo(geo, status, point) {
+  let best = null, bestD = Infinity;
+  for (const [k, st] of Object.entries(geo.streets)) {
+    if (status[k]) continue;
+    for (const line of st.lines) for (const p of line) {
+      const d = metres(point, p);
+      if (d < bestD) { bestD = d; best = k; }
+    }
+  }
+  return best;
+}
+// CORE END
+
+const LS = "fdld.v1";
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast("Phone storage full or blocked"); return false; } }
+};
+const state = store.get(LS, { client: "", current: null, status: {}, subs: [] });
+const $ = id => document.getElementById(id);
+const geoKey = n => "fdld.geo." + n.toUpperCase();
+let geo = null, layers = {}, selected = null, nextKey = null, myPos = null, lastDonePt = null, outlineLayer = null, myMarker = null, myCircle = null;
+
+const map = L.map("map", { zoomControl: false, attributionControl: true });
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(map);
+map.setView([-37.86, 144.89], 14);
+const streetLayer = L.layerGroup().addTo(map);
+
+function sizeTop() { document.documentElement.style.setProperty("--toph", $("top").offsetHeight + "px"); map.invalidateSize(); }
+window.addEventListener("resize", sizeTop);
+
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2200); }
+function save() { store.set(LS, state); }
+function subStatus() { const n = state.current.toUpperCase(); return state.status[n] || (state.status[n] = {}); }
+
+function colourFor(k) {
+  const s = subStatus()[k];
+  if (s && s.s === "done") return "#2FA66A";
+  if (s && s.s === "skip") return "#98A2AD";
+  if (k === nextKey) return "#F2B705";
+  return "#E5484D";
+}
+
+function computeNext() {
+  const ref = myPos || lastDonePt || map.getCenter() && [map.getCenter().lat, map.getCenter().lng];
+  nextKey = nearestTodo(geo, subStatus(), ref);
+}
+
+function restyle() {
+  for (const [k, l] of Object.entries(layers)) {
+    const sel = k === selected;
+    l.vis.setStyle({ color: colourFor(k), weight: sel ? 9 : (k === nextKey ? 8 : 6), opacity: .95 });
+  }
+  const p = progress(geo, subStatus());
+  $("pct").textContent = p.pct + "%";
+  $("barFill").style.width = p.pct + "%";
+  $("subStats").textContent = `${p.nDone} of ${p.nAll} streets · ${p.kmDone.toFixed(1)} of ${p.kmAll.toFixed(1)} km` + (p.nSkip ? ` · ${p.nSkip} no access` : "");
+}
+
+function draw() {
+  streetLayer.clearLayers(); layers = {};
+  if (outlineLayer) map.removeLayer(outlineLayer);
+  outlineLayer = L.polyline(geo.outline, { color: "#0B2545", weight: 2, dashArray: "6 6", opacity: .7, interactive: false }).addTo(map);
+  computeNext();
+  for (const [k, st] of Object.entries(geo.streets)) {
+    const vis = L.polyline(st.lines, { color: colourFor(k), weight: 6, lineCap: "round", interactive: false });
+    const hit = L.polyline(st.lines, { color: "#000", weight: 26, opacity: 0 });
+    hit.on("click", () => openSheet(k));
+    streetLayer.addLayer(vis); streetLayer.addLayer(hit);
+    layers[k] = { vis, hit };
+  }
+  $("subName").textContent = geo.name || state.current;
+  restyle();
+  const b = outlineLayer.getBounds();
+  if (b.isValid()) map.fitBounds(b, { padding: [20, 20] });
+}
+
+function openSheet(k) {
+  selected = k;
+  const st = geo.streets[k], s = subStatus()[k];
+  $("sName").textContent = st.name;
+  let meta = `${Math.round(st.len)} m of road`;
+  if (s) meta += ` · ${s.s === "done" ? "Done" : "No access"} ${new Date(s.t).toLocaleString("en-AU", { weekday: "short", hour: "numeric", minute: "2-digit" })}` + (s.c ? ` · ${s.c}` : "");
+  $("sMeta").textContent = meta;
+  $("bUndo").hidden = !s; $("bDone").hidden = !!s; $("bSkip").hidden = !!s;
+  $("sheet").hidden = false;
+  restyle();
+}
+function closeSheet() { $("sheet").hidden = true; selected = null; restyle(); }
+
+function mark(kind) {
+  const k = selected; if (!k) return;
+  const st = subStatus();
+  st[k] = { s: kind, t: Date.now(), c: state.client || "" };
+  const line = geo.streets[k].lines.at(-1); lastDonePt = line.at(-1);
+  save(); computeNext(); closeSheet();
+  toast(kind === "done" ? `${geo.streets[k].name} done` : `${geo.streets[k].name} marked no access`);
+  if (navigator.vibrate) navigator.vibrate(40);
+}
+function undo() {
+  const k = selected; if (!k) return;
+  delete subStatus()[k]; save(); computeNext(); closeSheet(); toast("Undone");
+}
+
+async function fetchSuburb(name) {
+  const body = "data=" + encodeURIComponent(buildQuery(name));
+  const hosts = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
+  let lastErr;
+  for (const h of hosts) {
+    try {
+      const r = await fetch(h, { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+      if (!r.ok) throw new Error("Server busy (" + r.status + ")");
+      return parseOverpass(await r.json());
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+async function loadSuburb(name, forceNet) {
+  name = name.trim(); if (!name) return;
+  let g = forceNet ? null : store.get(geoKey(name), null);
+  if (!g) {
+    $("loading").hidden = false; $("loading").textContent = `Loading every street in ${name} from OpenStreetMap...`;
+    try { g = await fetchSuburb(name); }
+    catch (e) { $("loading").hidden = true; toast("Could not load. Check signal and try again."); return; }
+    $("loading").hidden = true;
+    if (!g || !Object.keys(g.streets).length) { toast(`No Victorian suburb called "${name}" found`); return; }
+    store.set(geoKey(name), g);
+  }
+  geo = g; state.current = name.toUpperCase();
+  if (!state.subs.includes(state.current)) state.subs.push(state.current);
+  save(); $("panel").hidden = true; closeSheet(); draw();
+  toast(`${geo.name}: ${Object.keys(geo.streets).length} streets loaded`);
+}
+
+function renderList() {
+  const box = $("subList"); box.textContent = "";
+  if (!state.subs.length) { box.innerHTML = '<p class="note">None yet.</p>'; return; }
+  for (const n of state.subs) {
+    const g = store.get(geoKey(n), null); if (!g) continue;
+    const p = progress(g, state.status[n] || {});
+    const row = document.createElement("div"); row.className = "sub";
+    const left = document.createElement("div");
+    const b = document.createElement("b"); b.textContent = g.name || n;
+    const sm = document.createElement("small"); sm.textContent = `${p.nDone} of ${p.nAll} streets`;
+    left.append(b, sm);
+    const pc = document.createElement("span"); pc.className = "p"; pc.textContent = p.pct + "%";
+    const open = document.createElement("button"); open.className = "plain"; open.textContent = "Open";
+    open.onclick = () => loadSuburb(n);
+    const reset = document.createElement("button"); reset.className = "danger"; reset.textContent = "Reset";
+    reset.onclick = () => {
+      if (reset.dataset.armed) { state.status[n] = {}; save(); renderList(); if (state.current === n) draw(); toast("Suburb reset"); }
+      else { reset.dataset.armed = 1; reset.textContent = "Tap again"; setTimeout(() => { delete reset.dataset.armed; reset.textContent = "Reset"; }, 3000); }
+    };
+    row.append(left, pc, open, reset); box.append(row);
+  }
+}
+
+$("menuBtn").onclick = () => { $("client").value = state.client; renderList(); $("panel").hidden = false; };
+$("pClose").onclick = () => { $("panel").hidden = true; };
+$("qGo").onclick = () => loadSuburb($("qSub").value);
+$("qSub").addEventListener("keydown", e => { if (e.key === "Enter") loadSuburb($("qSub").value); });
+$("client").addEventListener("input", e => { state.client = e.target.value.trim(); save(); });
+$("bDone").onclick = () => mark("done");
+$("bSkip").onclick = () => mark("skip");
+$("bUndo").onclick = undo;
+$("bClose").onclick = closeSheet;
+
+$("exp").onclick = () => {
+  const dump = { exported: new Date().toISOString(), state, geo: {} };
+  for (const n of state.subs) dump.geo[n] = store.get(geoKey(n), null);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(dump)], { type: "application/json" }));
+  a.download = `fdld-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+};
+$("imp").onchange = async e => {
+  try {
+    const d = JSON.parse(await e.target.files[0].text());
+    Object.assign(state, d.state); for (const [n, g] of Object.entries(d.geo || {})) if (g) store.set(geoKey(n), g);
+    save(); renderList(); if (state.current) loadSuburb(state.current); toast("Backup restored");
+  } catch (err) { toast("That file is not an FDLD backup"); }
+};
+
+function startGps() {
+  if (!navigator.geolocation) { $("gps").textContent = "No GPS on this device"; return; }
+  navigator.geolocation.watchPosition(p => {
+    myPos = [p.coords.latitude, p.coords.longitude];
+    $("gps").textContent = `GPS ±${Math.round(p.coords.accuracy)} m`;
+    if (!myMarker) {
+      myCircle = L.circle(myPos, { radius: p.coords.accuracy, color: "#1E6FD9", weight: 1, fillOpacity: .1, interactive: false }).addTo(map);
+      myMarker = L.circleMarker(myPos, { radius: 8, color: "#fff", weight: 3, fillColor: "#1E6FD9", fillOpacity: 1, interactive: false }).addTo(map);
+    } else { myMarker.setLatLng(myPos); myCircle.setLatLng(myPos).setRadius(p.coords.accuracy); }
+    if (geo) { const before = nextKey; computeNext(); if (before !== nextKey) restyle(); }
+  }, () => { $("gps").textContent = "GPS blocked: allow location for this site"; }, { enableHighAccuracy: true, maximumAge: 5000 });
+}
+$("locBtn").onclick = () => { if (myPos) map.setView(myPos, 17); else { startGps(); toast("Finding you..."); } };
+
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+sizeTop();
+startGps();
+loadSuburb(state.current || "Williamstown");
+}
+</script>
+</body>
+</html>
