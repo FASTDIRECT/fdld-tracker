@@ -149,6 +149,8 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 // ====== CONFIG: paste your Supabase details here ======
 const SUPABASE_URL = "https://dyggytjjgohcyffrfbui.supabase.co";
 const SUPABASE_KEY = "sb_publishable_j_QcfbBo1DT8hfEfXeRkhg_kynX0-hu";
+// Clients shown in filters and job forms. Add new clients to this list.
+const CLIENTS = ["Fast Direct Plumbing", "Glen Iris Plumbing", "Camberwell Plumbing"];
 // ======================================================
 
 // CORE START (pure functions, unit tested)
@@ -385,6 +387,7 @@ function renderRider() {
     dock.replaceChildren(
       el("p", { className: "note", style: "margin:0 0 8px", textContent: `${job.stock_loaded.toLocaleString()} ${job.client} items loaded. Tap Start when you reach your first street.` }),
       el("button", { className: "start", textContent: "Start work", onclick: startWork }));
+    dock.firstChild.textContent += " Or tap your first street and press Start work here.";
   } else if (shift.ended_at) {
     dock.replaceChildren(el("p", { style: "margin:0", textContent: `Shift finished. ${hhmm(workedSeconds(shift, Date.now()))} worked, ${job.stock_loaded - shift.stock_left} delivered. Thanks!` }));
     stopGps();
@@ -396,6 +399,7 @@ function renderRider() {
         el("button", { className: "plain", textContent: paused ? "Resume" : "Pause", onclick: paused ? resumeWork : pauseWork }),
         el("button", { className: "plain", textContent: "Finish day", onclick: finishWork })));
   }
+  if (me.role !== "rider") dock.append(el("button", { className: "close", textContent: "Back to control centre", onclick: () => location.reload() }));
   sizeTop(); restyleRider();
   clearInterval(tickTimer); tickTimer = setInterval(tick, 15000);
 }
@@ -431,7 +435,7 @@ function tapStreet(s) {
   if (d) body.push(el("div", { style: "margin-top:6px;font-weight:600;color:" + (d.verified || d.approved_by || d.pending ? "#1B7A47" : "#9A5B00"), textContent: d.pending ? "Done (waiting for signal to sync)" : d.verified || d.approved_by ? "Done and GPS verified" : "Done, but GPS did not cover enough of this street. Flagged for review." }));
   const acts = [];
   if (!d && shift && !shift.ended_at && !shift.paused_since) acts.push(el("button", { className: "done", textContent: "Street complete", onclick: () => completeStreet(s) }));
-  if (!shift) body.push(el("div", { style: "margin-top:6px", textContent: "Tap Start work first." }));
+  if (!shift) acts.push(el("button", { className: "start", textContent: "Start work here", onclick: async () => { closeSheet(); await startWork(); } }));
   if (shift && shift.paused_since) body.push(el("div", { style: "margin-top:6px", textContent: "Shift is paused. Tap Resume first." }));
   openSheet(s.name, body, acts);
 }
@@ -549,17 +553,22 @@ function suburbSelect(value, onChange) {
 }
 
 function filterBox() {
-  const clients = [...new Set(A.comps.map(c => c.client))];
+  const clients = [...new Set([...CLIENTS, ...A.comps.map(c => c.client)])];
   const clientSel = el("select"); clientSel.append(el("option", { value: "", textContent: "All clients" }));
   for (const c of clients) clientSel.append(el("option", { value: c, textContent: c, selected: c === A.client }));
   clientSel.onchange = () => { A.client = clientSel.value; restyleAdmin(); };
-  const loadInp = el("input", { placeholder: "e.g. Newport" });
+  const find = el("input", { placeholder: "e.g. Camberwell, Glen Iris, Canterbury", autocomplete: "off" });
+  const go = () => { const v = find.value; closeModal(); findSuburbs(v); };
+  find.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+  const list = el("div", { style: "display:flex;flex-wrap:wrap;gap:8px;margin-top:8px" });
+  for (const x of A.suburbs) list.append(el("button", { className: x.id === A.suburb ? "go mini" : "plain mini", style: "width:auto;margin:0", textContent: x.name, onclick: () => { closeModal(); openSuburb(x.id); } }));
+  if (!A.suburbs.length) list.append(el("span", { className: "note", textContent: "None yet. Search above." }));
   return el("div", {},
     el("h3", { textContent: "Suburb and filters" }),
-    el("label", { textContent: "Suburb" }), suburbSelect(A.suburb, id => { closeModal(); openSuburb(id); }),
+    el("label", { textContent: "Search any Victorian suburb (separate several with commas)" }), find,
+    el("button", { className: "go", textContent: "Search and load", onclick: go }),
+    el("label", { textContent: "Your suburbs (tap to open)" }), list,
     el("label", { textContent: "Show streets done for" }), clientSel,
-    el("label", { textContent: "Add a Victorian suburb (from OpenStreetMap)" }), loadInp,
-    el("button", { className: "go", textContent: "Load suburb", onclick: async () => { closeModal(); await importSuburb(loadInp.value); } }),
     el("div", { className: "legend", style: "margin-top:12px" },
       el("span", {}, el("i", { className: "dot", style: "background:#E5484D" }), "Not done"),
       el("span", {}, el("i", { className: "dot", style: "background:#2FA66A" }), "Done, verified"),
@@ -567,11 +576,27 @@ function filterBox() {
       el("span", {}, el("i", { className: "njmPin", style: "display:inline-block;width:10px;height:10px;margin-right:5px" }), "No Junk Mail")),
     el("button", { className: "close", textContent: "Close", onclick: closeModal }));
 }
+async function findSuburbs(text) {
+  const names = (text || "").split(",").map(x => x.trim()).filter(Boolean);
+  if (!names.length) return;
+  let first = null, added = 0, failed = [];
+  for (const n of names) {
+    const hit = A.suburbs.find(x => x.id === n.toUpperCase());
+    if (hit) { first = first || hit.id; continue; }
+    const id = await importSuburb(n, names.length > 1);
+    if (id) { added++; first = first || id; } else failed.push(n);
+    if (names.length > 1) await new Promise(r => setTimeout(r, 1500));
+  }
+  if (first) await openSuburb(first);
+  if (names.length > 1) toast(`${added} new suburb${added === 1 ? "" : "s"} loaded${failed.length ? ". Not found: " + failed.join(", ") : ""}`, null, 6000);
+}
 async function adminMap() {
   $("dock").hidden = false;
   $("dock").replaceChildren(el("div", { className: "duo", style: "margin-top:0" },
     el("button", { className: "plain", textContent: "Suburb and filters", onclick: () => modal([filterBox()]) }),
     el("button", { className: "plain", textContent: "Refresh", onclick: () => openSuburb(A.suburb) })));
+  const { data: mine } = await sb.from("jobs").select("id").eq("rider_id", me.id).eq("work_date", melbToday()).limit(1);
+  if (mine && mine.length) $("dock").append(el("button", { className: "start", style: "margin-top:8px;min-height:52px;font-size:18px", textContent: "Go to my delivery job today", onclick: () => { $("tabs").hidden = true; streetLayer.clearLayers(); pinLayer.clearLayers(); extraLayer.clearLayers(); riderBoot(); } }));
   sizeTop();
   if (!A.suburb) { if (A.suburbs[0]) await openSuburb(A.suburbs[0].id); else modal([filterBox()]); }
 }
@@ -618,7 +643,7 @@ function adminStreet(s) {
   openSheet(s.name, body, []);
 }
 async function liveRiders() {
-  if (me.role === "rider") return;
+  if (me.role === "rider" || job) return;
   extraLayer.clearLayers();
   const { data: open } = await sb.from("shifts").select("id,rider_id").is("ended_at", null);
   for (const sh of open || []) {
@@ -632,28 +657,29 @@ async function liveRiders() {
   }
 }
 
-async function importSuburb(name) {
-  name = (name || "").trim(); if (!name) return;
+async function importSuburb(name, quiet) {
+  name = (name || "").trim(); if (!name) return null;
   toast(`Loading ${name} from OpenStreetMap...`, null, 20000);
   let g = null;
   for (const h of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
     try { const r = await fetch(h, { method: "POST", body: "data=" + encodeURIComponent(buildQuery(name)), headers: { "Content-Type": "application/x-www-form-urlencoded" } }); if (r.ok) { g = parseOverpass(await r.json()); break; } } catch (e) {}
   }
-  if (!g || !Object.keys(g.streets).length) { toast(`Could not find a Victorian suburb called "${name}"`); return; }
+  if (!g || !Object.keys(g.streets).length) { if (!quiet) toast(`Could not find a Victorian suburb called "${name}". Check the spelling.`); return null; }
   const id = g.name.toUpperCase();
   const { error: e1 } = await sb.from("suburbs").upsert({ id, name: g.name, outline: g.outline });
-  if (e1) { toast(e1.message); return; }
+  if (e1) { toast(e1.message); return null; }
   const rows = Object.values(g.streets).map(s => ({ suburb_id: id, key: s.key, name: s.name, len_m: Math.round(s.len_m), lines: s.lines }));
-  for (let i = 0; i < rows.length; i += 200) { const { error } = await sb.from("streets").upsert(rows.slice(i, i + 200)); if (error) { toast(error.message); return; } }
-  await adminLists(); toast(`${g.name}: ${rows.length} streets saved`); openSuburb(id);
+  for (let i = 0; i < rows.length; i += 200) { const { error } = await sb.from("streets").upsert(rows.slice(i, i + 200)); if (error) { toast(error.message); return null; } }
+  await adminLists(); if (!quiet) { toast(`${g.name}: ${rows.length} streets saved`); openSuburb(id); }
+  return id;
 }
 
 async function adminJobs() {
-  const riders = A.riders.filter(r => r.role === "rider");
+  const riders = A.riders.filter(r => ["rider", "admin", "owner"].includes(r.role));
   const rSel = el("select"); rSel.append(el("option", { value: "", textContent: riders.length ? "Choose rider" : "No riders yet (see Team)" }));
-  for (const r of riders) rSel.append(el("option", { value: r.id, textContent: r.full_name || r.email }));
+  for (const r of riders) rSel.append(el("option", { value: r.id, textContent: (r.full_name || r.email) + (r.role === "rider" ? "" : ` (${r.role})`) }));
   let sub = A.suburb || ""; const sSel = suburbSelect(sub, v => sub = v);
-  const client = el("input", { placeholder: "e.g. Fast Direct Plumbing", value: store.get("fdld.lastClient", "") });
+  const client = el("select"); for (const c of CLIENTS) client.append(el("option", { value: c, textContent: c, selected: c === store.get("fdld.lastClient", "") }));
   const dt = el("input", { type: "date", value: melbToday() });
   const stock = el("input", { type: "number", inputMode: "numeric", min: 0, placeholder: "e.g. 3000" });
   const err = el("div", { className: "err" });
