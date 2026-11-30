@@ -678,18 +678,29 @@ async function adminJobs() {
   const riders = A.riders.filter(r => ["rider", "admin", "owner"].includes(r.role));
   const rSel = el("select"); rSel.append(el("option", { value: "", textContent: riders.length ? "Choose rider" : "No riders yet (see Team)" }));
   for (const r of riders) rSel.append(el("option", { value: r.id, textContent: (r.full_name || r.email) + (r.role === "rider" ? "" : ` (${r.role})`) }));
-  let sub = A.suburb || ""; const sSel = suburbSelect(sub, v => sub = v);
+  const subName = id => (A.suburbs.find(x => x.id === id) || {}).name || "";
+  const dl = el("datalist", { id: "subList" }); for (const x of A.suburbs) dl.append(el("option", { value: x.name }));
+  const sSel = el("input", { placeholder: "Type any suburb, e.g. Camberwell", autocomplete: "off", value: subName(A.suburb) });
+  sSel.setAttribute("list", "subList");
   const client = el("select"); for (const c of CLIENTS) client.append(el("option", { value: c, textContent: c, selected: c === store.get("fdld.lastClient", "") }));
   const dt = el("input", { type: "date", value: melbToday() });
   const stock = el("input", { type: "number", inputMode: "numeric", min: 0, placeholder: "e.g. 3000" });
   const err = el("div", { className: "err" });
   const form = el("div", { className: "box2" }, el("h3", { textContent: "Assign a job" }),
-    el("label", { textContent: "Rider" }), rSel, el("label", { textContent: "Suburb" }), sSel,
+    el("label", { textContent: "Rider" }), rSel, el("label", { textContent: "Suburb (pick a loaded one or type any Victorian suburb)" }), sSel, dl,
     el("label", { textContent: "Client" }), client, el("label", { textContent: "Date" }), dt,
     el("label", { textContent: "Items loaded on the bike" }), stock, err,
     el("button", { className: "go", textContent: "Assign job", onclick: async () => {
       const n = parseInt(stock.value, 10);
-      if (!rSel.value || !sub || !client.value.trim() || isNaN(n) || n < 0) { err.textContent = "Fill in rider, suburb, client and items loaded."; return; }
+      const typed = sSel.value.trim();
+      if (!rSel.value || !typed || !client.value.trim() || isNaN(n) || n < 0) { err.textContent = "Fill in rider, suburb, client and items loaded."; return; }
+      let sub = (A.suburbs.find(x => x.id === typed.toUpperCase()) || {}).id;
+      if (!sub) {
+        err.textContent = `Loading ${typed} streets first, about 15 seconds...`;
+        sub = await importSuburb(typed, true);
+        if (!sub) { err.textContent = `Could not find a Victorian suburb called "${typed}". Check the spelling.`; return; }
+        err.textContent = "";
+      }
       const { error } = await sb.from("jobs").insert({ rider_id: rSel.value, suburb_id: sub, client: client.value.trim(), work_date: dt.value, stock_loaded: n });
       if (error) { err.textContent = error.message; return; }
       store.set("fdld.lastClient", client.value.trim()); toast("Job assigned"); adminTab("jobs");
