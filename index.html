@@ -222,6 +222,7 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)));
 const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 const isNetErr = e => !navigator.onLine || /fetch|network|load failed/i.test(e && e.message || "");
+const isRetry = e => isNetErr(e) || /jwt|token|expired|401|403|auth|session|timeout|5\d\d/i.test(((e && e.message) || "") + " " + ((e && e.code) || "") + " " + ((e && e.status) || ""));
 
 let toastTimer;
 function toast(msg, undoFn, ms = 2600) {
@@ -301,7 +302,18 @@ $("fLogin").onsubmit = async e => {
   if (signUpMode && !res.data.session) { $("lErr").textContent = "Account created. Check your email to confirm, then log in."; return; }
   boot();
 };
-async function logout() { stopGps(); await sb.auth.signOut(); location.reload(); }
+async function logout() {
+  const pending = store.get("fdld.q", []).length + store.get("fdld.gpsq", []).length;
+  if (pending && !logout.force) {
+    modal([el("h3", { textContent: "Not synced yet" }),
+      el("p", { textContent: `${pending} records from today have not reached the office yet. Logging out now would lose them.` }),
+      el("button", { className: "go", textContent: "Sync now", onclick: async () => { await flushAll(true); closeModal(); const left = store.get("fdld.q", []).length + store.get("fdld.gpsq", []).length; toast(left ? `${left} still waiting. Get better signal and try again.` : "All synced. You can log out now."); } }),
+      el("button", { className: "danger", style: "width:100%;margin-top:10px", textContent: "Log out anyway (lose them)", onclick: () => { logout.force = true; store.set("fdld.q", []); store.set("fdld.gpsq", []); logout(); } }),
+      el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
+    return;
+  }
+  stopGps(); await sb.auth.signOut(); location.reload();
+}
 $("bOut").onclick = logout; $("pOut").onclick = logout; $("pAgain").onclick = () => boot();
 
 async function boot() {
@@ -594,13 +606,13 @@ async function flushAll(force) {
     while (q.length && shift) {
       const batch = q.slice(0, 200);
       const { error } = await sb.rpc("add_gps", { p_shift: shift.id, p_points: batch });
-      if (error && isNetErr(error)) break;
+      if (error && isRetry(error)) { if (!isNetErr(error)) await sb.auth.refreshSession().catch(() => {}); break; }
       q = q.slice(batch.length); store.set("fdld.gpsq", q);
     }
     let ops = store.get("fdld.q", []);
     while (ops.length) {
       const { error } = await sb.rpc(ops[0].fn, ops[0].args);
-      if (error && isNetErr(error)) break;
+      if (error && isRetry(error)) { if (!isNetErr(error)) await sb.auth.refreshSession().catch(() => {}); break; }
       ops = ops.slice(1); store.set("fdld.q", ops);
     }
   } finally { flushing = false; showSync(); }
@@ -803,13 +815,23 @@ async function adminJobs(arg) {
       if (error) { err.textContent = error.message; return; }
       store.set("fdld.lastClient", client.value.trim()); toast("Job assigned"); adminTab("jobs");
     } }));
-  const list = el("div", { className: "box2" }, el("h3", { textContent: "Jobs from today" }));
-  const { data: jobs } = await sb.from("jobs").select("*, shifts(started_at,ended_at,paused_since)").gte("work_date", melbToday()).order("work_date").order("created_at");
+  const list = el("div", { className: "box2" }, el("h3", { textContent: "Jobs (last 7 days and upcoming)" }));
+  const { data: jobs } = await sb.from("jobs").select("*, shifts(id,started_at,ended_at,paused_since,loaded_confirmed)").gte("work_date", new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)).order("work_date").order("created_at");
   const tb = el("tbody");
   for (const j of jobs || []) {
     const s = one(j.shifts);
     const st = !s ? el("span", { className: "pill p-grey", textContent: "Not started" }) : s.ended_at ? el("span", { className: "pill p-green", textContent: "Finished" }) : el("span", { className: "pill p-amber", textContent: s.paused_since ? "Paused" : "Working" });
-    const del = !s ? el("button", { className: "danger mini", textContent: "Delete", onclick: async () => { const { error } = await sb.from("jobs").delete().eq("id", j.id); if (error) toast(error.message); else adminTab("jobs"); } }) : "";
+    const del = !s ? el("button", { className: "danger mini", textContent: "Delete", onclick: async () => { const { error } = await sb.from("jobs").delete().eq("id", j.id); if (error) toast(error.message); else adminTab("jobs"); } })
+      : !s.ended_at ? el("button", { className: "plain mini", textContent: "Finish", onclick: () => {
+          const loaded = s.loaded_confirmed ?? j.stock_loaded;
+          const inp = el("input", { type: "number", inputMode: "numeric", placeholder: "e.g. 2500" }); const err = el("div", { className: "err" });
+          modal([el("h3", { textContent: `Finish ${riderName(j.rider_id)}'s shift` }), el("p", { className: "note", textContent: `Use this if the rider forgot to tap Finish day. Loaded: ${fmt(loaded)}.` }),
+            el("label", { textContent: "How many were delivered?" }), inp, err,
+            el("button", { className: "go", textContent: "Finish shift", onclick: async () => {
+              const n = parseInt(inp.value, 10); if (isNaN(n) || n < 0 || n > loaded) { err.textContent = `Enter 0 to ${loaded}`; return; }
+              const { error } = await sb.rpc("admin_end_shift", { p_shift: s.id, p_delivered: n }); if (error) { err.textContent = error.message; return; }
+              closeModal(); toast("Shift finished"); adminTab("jobs"); } }),
+            el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]); } }) : "";
     tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st), el("td", {}, del)));
   }
   list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
