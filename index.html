@@ -914,9 +914,9 @@ async function adminJobs(arg) {
               const { error } = await sb.rpc("admin_end_shift", { p_shift: s.id, p_delivered: n }); if (error) { err.textContent = error.message; return; }
               closeModal(); toast("Shift finished"); adminTab("jobs"); } }),
             el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]); } }) : "";
-    tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st), el("td", {}, del)));
+    tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st), el("td", { textContent: `${j.created_by ? riderName(j.created_by) : "Unknown"} · ${new Date(j.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` }), el("td", {}, del)));
   }
-  list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
+  list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", "Booked by", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
   if (!(jobs || []).length) list.append(el("p", { className: "note", textContent: "No upcoming jobs." }));
   $("panel").append(form, list);
 }
