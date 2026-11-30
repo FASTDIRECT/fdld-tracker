@@ -634,7 +634,7 @@ function riderTabs() {
   sizeTop();
 }
 function riderTab(k) {
-  R.tab = k; riderTabs(); closeSheet(); clearInterval(CH.timer); CH.timer = null; paintUnread(); $("panel").style.paddingBottom = "";
+  R.tab = k; riderTabs(); closeSheet(); clearInterval(CH.timer); CH.timer = null; paintUnread(); $("panel").style.paddingBottom = ""; $("panel").style.background = ""; $("panel").style.background = "";
   if (k === "today") { $("panel").hidden = true; if (trailLayer) trailLayer.clearLayers(); if (job) renderRider(); else riderBoot(); return; }
   $("panel").hidden = false; $("dock").hidden = true; $("panel").replaceChildren(el("p", { className: "note", textContent: "Loading..." })); sizeTop();
   ({ me: meView, team: teamView, chat: () => chatView() })[k]();
@@ -668,7 +668,7 @@ function editProfile() {
       const upd = { nickname: nick.value.trim() || null, bio: bio.value.trim() || null, avatar };
       const { error } = await sb.from("profiles").update(upd).eq("id", me.id);
       if (error) { err.textContent = error.message; return; }
-      Object.assign(me, upd); store.set("fdld.me", me); closeModal(); toast("Profile saved"); meView();
+      Object.assign(me, upd); store.set("fdld.me", me); closeModal(); toast("Profile saved"); if (R.tab === "me") meView(); if ($("chatList")) { await loadPeople(); renderChat(); }
     } }), el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
 }
 function riderTotals(rows) {
@@ -761,62 +761,88 @@ async function teamView() {
 }
 
 /* ================= CHAT ================= */
-const CH = { channel: null, lastId: 0, timer: null, unread: {} };
+const CH = { channel: null, msgs: [], lastId: 0, timer: null, unread: {}, people: {} };
 const chatChannels = () => (me && ["owner", "admin"].includes(me.role)) ? ["admin", "team"] : ["team"];
 const chanName = c => c === "admin" ? "Admin chat" : "Team chat";
 const seenKey = c => `fdld.seen.${me.id}.${c}`;
+const NAME_COLOURS = ["#D6336C", "#1E6FD9", "#2B8A3E", "#E8590C", "#7048E8", "#0C8599", "#C2255C", "#5C940D"];
+const nameColour = id => { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return NAME_COLOURS[h % NAME_COLOURS.length]; };
+async function loadPeople() { const { data } = await sb.rpc("chat_people"); if (data) { CH.people = {}; for (const p of data) CH.people[p.id] = p; } }
+function chatAvatar(id, fallbackName) {
+  const p = CH.people[id] || {}, size = 30;
+  if (p.avatar && String(p.avatar).startsWith("data:image/")) return el("img", { src: p.avatar, alt: "", style: `width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;flex:none` });
+  const ini = (p.name || fallbackName || "?").trim().slice(0, 1).toUpperCase();
+  return el("div", { textContent: ini, style: `width:${size}px;height:${size}px;border-radius:50%;flex:none;background:${nameColour(id)};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px` });
+}
 async function chatView(channel) {
   clearInterval(CH.timer);
   const chans = chatChannels();
   CH.channel = chans.includes(channel) ? channel : (CH.channel && chans.includes(CH.channel) ? CH.channel : chans[0]);
-  CH.lastId = 0;
-  const P = $("panel");
-  const list = el("div", { id: "chatList", style: "display:flex;flex-direction:column;gap:8px;padding-bottom:12px" });
-  const input = el("input", { placeholder: `Message ${chanName(CH.channel).toLowerCase()}`, maxLength: 1000, enterKeyHint: "send" });
+  CH.msgs = []; CH.lastId = 0;
+  const P = $("panel"); P.style.paddingBottom = "0"; P.style.background = "#ECE5DD";
+  const list = el("div", { id: "chatList", style: "display:flex;flex-direction:column;padding:4px 0 12px" });
+  const input = el("textarea", { placeholder: "Message", maxLength: 1000, rows: 1, style: "flex:1;font:inherit;font-size:16px;border:0;border-radius:22px;padding:11px 16px;resize:none;max-height:120px;min-height:44px;background:#fff;color:var(--ink);outline:none" });
+  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 120) + "px"; });
   const send = async () => {
     const body = input.value.trim(); if (!body) return;
-    input.value = ""; input.focus();
+    input.value = ""; input.style.height = "auto"; input.focus();
     const { error } = await sb.from("messages").insert({ channel: CH.channel, body });
     if (error) { input.value = body; toast(isNetErr(error) ? "No signal. Try again." : error.message); return; }
-    await chatFetch();
+    await chatFetch(true);
   };
-  input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); send(); } });
-  const head = el("div", { className: "row", style: "gap:8px;margin-bottom:10px;flex-wrap:wrap" },
+  input.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+  const head = el("div", { style: "position:sticky;top:-14px;z-index:2;background:#ECE5DD;padding:4px 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
     ...chans.map(c => el("button", { className: c === CH.channel ? "go mini" : "plain mini", style: "width:auto;margin:0", textContent: chanName(c) + (CH.unread[c] && c !== CH.channel ? ` (${CH.unread[c]})` : ""), onclick: () => chatView(c) })),
-    el("span", { className: "note", textContent: CH.channel === "admin" ? "Only Daniel, Ray and Kathryn see this." : "Everyone on the team sees this." }));
-  P.style.paddingBottom = "0";
-  const composer = el("div", { style: "position:sticky;bottom:0;background:#F6F8FA;padding:10px 0 calc(env(safe-area-inset-bottom) + 12px);display:flex;gap:8px;border-top:1px solid var(--line)" },
-    input, el("button", { className: "go", style: "width:auto;margin:0;padding:0 18px", textContent: "Send", onclick: send }));
-  P.replaceChildren(head, list, composer);
-  await chatFetch();
-  CH.timer = setInterval(chatFetch, 6000);
+    el("span", { className: "grow" }),
+    el("button", { className: "plain mini", textContent: "My profile", onclick: editProfile }));
+  const note = el("div", { style: "text-align:center;margin:2px 0 8px" }, el("span", { style: "background:#FFF5C4;color:#5D4B00;font-size:12px;padding:4px 10px;border-radius:8px", textContent: CH.channel === "admin" ? "Only Daniel, Ray and Kathryn can see this chat." : "Everyone on the team can see this chat." }));
+  const composer = el("div", { style: "position:sticky;bottom:0;z-index:2;background:#ECE5DD;padding:8px 0 calc(env(safe-area-inset-bottom) + 10px);display:flex;gap:8px;align-items:flex-end" },
+    input, el("button", { "aria-label": "Send", style: "width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;background:#2B8A3E;color:#fff;font-size:20px;flex:none", textContent: "➤", onclick: send }));
+  P.replaceChildren(head, note, list, composer);
+  if (!Object.keys(CH.people).length) await loadPeople();
+  await chatFetch(true);
+  CH.timer = setInterval(() => chatFetch(false), 6000);
 }
-async function chatFetch() {
-  const list = $("chatList"); if (!list || !CH.channel) return;
+async function chatFetch(forceBottom) {
+  if (!$("chatList") || !CH.channel) return;
   let q = sb.from("messages").select("id,sender_id,sender_name,sender_role,body,created_at").eq("channel", CH.channel);
-  q = CH.lastId ? q.gt("id", CH.lastId).order("id", { ascending: true }).limit(200) : q.order("id", { ascending: false }).limit(100);
+  q = CH.lastId ? q.gt("id", CH.lastId).order("id", { ascending: true }).limit(200) : q.order("id", { ascending: false }).limit(150);
   const { data, error } = await q;
   if (error || !data) return;
   const rows = CH.lastId ? data : data.slice().reverse();
-  if (!rows.length && !CH.lastId && !list.children.length) list.append(el("p", { className: "note", textContent: "No messages yet. Say hi." }));
-  const atBottom = $("panel").scrollTop + $("panel").clientHeight >= $("panel").scrollHeight - 80;
-  let lastDay = list.dataset.lastDay || "";
-  for (const m of rows) {
-    if (list.firstChild && list.firstChild.tagName === "P") list.firstChild.remove();
-    const day = new Date(m.created_at).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
-    if (day !== lastDay) { list.append(el("div", { className: "note", style: "text-align:center;margin:6px 0", textContent: day })); lastDay = day; }
+  if (!rows.length && CH.msgs.length) return;
+  const P = $("panel"), atBottom = P.scrollTop + P.clientHeight >= P.scrollHeight - 100;
+  if (rows.some(m => !CH.people[m.sender_id])) await loadPeople();
+  CH.msgs.push(...rows); CH.lastId = Math.max(CH.lastId, ...CH.msgs.map(m => m.id), 0);
+  renderChat();
+  store.set(seenKey(CH.channel), new Date().toISOString()); CH.unread[CH.channel] = 0; paintUnread();
+  if (forceBottom || atBottom) P.scrollTop = P.scrollHeight;
+}
+function renderChat() {
+  const list = $("chatList"); if (!list) return;
+  list.replaceChildren();
+  if (!CH.msgs.length) { list.append(el("div", { style: "text-align:center;color:#667;margin-top:30px", textContent: "No messages yet. Say g'day." })); return; }
+  let lastDay = "";
+  CH.msgs.forEach((m, i) => {
+    const prev = CH.msgs[i - 1], next = CH.msgs[i + 1];
+    const t = Date.parse(m.created_at);
+    const day = new Date(t).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+    if (day !== lastDay) { list.append(el("div", { style: "text-align:center;margin:10px 0 6px" }, el("span", { style: "background:#D9F0FA;color:#3B5563;font-size:12px;padding:4px 10px;border-radius:8px", textContent: day === new Date().toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) ? "Today" : day }))); lastDay = day; }
+    const sameAsPrev = prev && prev.sender_id === m.sender_id && t - Date.parse(prev.created_at) < 5 * 60000 && new Date(Date.parse(prev.created_at)).toDateString() === new Date(t).toDateString();
+    const lastOfGroup = !(next && next.sender_id === m.sender_id && Date.parse(next.created_at) - t < 5 * 60000 && new Date(Date.parse(next.created_at)).toDateString() === new Date(t).toDateString());
     const mine = m.sender_id === me.id;
-    const tag = m.sender_role === "owner" ? " · Owner" : m.sender_role === "admin" ? " · Admin" : "";
-    list.append(el("div", { style: `align-self:${mine ? "flex-end" : "flex-start"};max-width:82%` },
-      el("div", { className: "note", style: `font-size:12px;margin:0 6px 2px;text-align:${mine ? "right" : "left"}`, textContent: `${mine ? "You" : m.sender_name || "Someone"}${tag} · ${new Date(m.created_at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}` }),
-      el("div", { style: `padding:10px 14px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere;background:${mine ? "var(--orange)" : "#fff"};color:${mine ? "#fff" : "var(--ink)"};border:${mine ? "0" : "1px solid var(--line)"}`, textContent: m.body })));
-    CH.lastId = Math.max(CH.lastId, m.id);
-  }
-  list.dataset.lastDay = lastDay;
-  if (rows.length) {
-    store.set(seenKey(CH.channel), new Date().toISOString()); CH.unread[CH.channel] = 0; paintUnread();
-    if (atBottom || rows.length === data.length) $("panel").scrollTop = $("panel").scrollHeight;
-  }
+    const p = CH.people[m.sender_id] || {};
+    const name = p.name || m.sender_name || "Someone";
+    const role = (p.role || m.sender_role) === "owner" ? "Owner" : (p.role || m.sender_role) === "admin" ? "Admin" : "";
+    const bubble = el("div", { style: `position:relative;max-width:78vw;padding:6px 10px 6px 10px;border-radius:12px;box-shadow:0 1px 1px rgba(0,0,0,.12);background:${mine ? "#DCF8C6" : "#fff"};${lastOfGroup ? (mine ? "border-bottom-right-radius:3px;" : "border-bottom-left-radius:3px;") : ""}` });
+    if (!mine && !sameAsPrev) bubble.append(el("div", { style: `font-size:13px;font-weight:700;color:${nameColour(m.sender_id)};margin-bottom:2px`, textContent: name + (role ? ` · ${role}` : "") }));
+    bubble.append(el("span", { style: "white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;color:#111", textContent: m.body }),
+      el("span", { style: "float:right;font-size:11px;color:#667;margin:6px 0 -4px 10px", textContent: new Date(t).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) }));
+    const spacer = el("div", { style: "width:30px;flex:none" });
+    const av = lastOfGroup ? chatAvatar(m.sender_id, name) : spacer;
+    list.append(el("div", { style: `display:flex;gap:6px;align-items:flex-end;justify-content:${mine ? "flex-end" : "flex-start"};margin-top:${sameAsPrev ? 2 : 8}px` },
+      ...(mine ? [bubble, av] : [av, bubble])));
+  });
 }
 async function checkUnread() {
   if (!me || !["owner", "admin", "rider"].includes(me.role)) return;
@@ -939,7 +965,7 @@ function restyleAdmin() {
   $("tBig").textContent = pct + "%"; $("tSmall").textContent = "of suburb";
   $("barWrap").hidden = false; $("barFill").style.width = pct + "%"; sizeTop();
 }
-const riderName = id => ((A.riders.find(r => r.id === id) || {}).full_name || "Rider");
+const riderName = id => { const r = A.riders.find(x => x.id === id); return r ? ((r.full_name || "").trim().split(/\s+/)[0] || "Rider") : "Rider"; };
 function adminStreet(s) {
   const d = adminDone(s.key), pins = A.pins.filter(p => p.street_key === s.key);
   const body = [el("div", { textContent: `${Math.round(s.len_m)} m · ${pins.length} No Junk Mail` })];
@@ -1070,7 +1096,7 @@ async function importSuburb(name, quiet) {
 async function adminJobs(arg) {
   const riders = A.riders.filter(r => ["rider", "admin", "owner"].includes(r.role));
   const rSel = el("select"); rSel.append(el("option", { value: "", textContent: riders.length ? "Choose rider" : "No riders yet (see Team)" }));
-  for (const r of riders) rSel.append(el("option", { value: r.id, textContent: (r.full_name || r.email) + (r.role === "rider" ? "" : ` (${r.role})`) }));
+  for (const r of riders) rSel.append(el("option", { value: r.id, textContent: riderName(r.id) + (r.role === "rider" ? "" : ` (${r.role})`) }));
   const subName = id => (A.suburbs.find(x => x.id === id) || {}).name || "";
   const dl = el("datalist", { id: "subList" }); for (const x of A.suburbs) dl.append(el("option", { value: x.name }));
   const sSel = el("input", { placeholder: "Type any suburb, e.g. Camberwell", autocomplete: "off", value: (arg && arg.suburb) || subName(A.suburb) });
@@ -1126,7 +1152,7 @@ async function adminJobs(arg) {
               const { error } = await sb.rpc("admin_end_shift", { p_shift: s.id, p_delivered: n }); if (error) { err.textContent = error.message; return; }
               closeModal(); toast("Shift finished"); adminTab("jobs"); } }),
             el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]); } }) : "";
-    tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st, s ? el("div", { className: "note", textContent: `Started ${new Date(s.started_at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}${s.start_street ? " on " + s.start_street : ""}` }) : ""), el("td", { textContent: `${j.created_by ? riderName(j.created_by) : "Unknown"} · ${new Date(j.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` }), el("td", {}, del)));
+    tb.append(el("tr", {}, el("td", { textContent: j.work_date.split("-").reverse().join("/") }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st, s ? el("div", { className: "note", textContent: `Started ${new Date(s.started_at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}${s.start_street ? " on " + s.start_street : ""}` }) : ""), el("td", { textContent: `${j.created_by ? riderName(j.created_by) : "Unknown"} · ${new Date(j.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` }), el("td", {}, del)));
   }
   list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", "Booked by", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
   if (!(jobs || []).length) list.append(el("p", { className: "note", textContent: "No upcoming jobs." }));
@@ -1275,14 +1301,16 @@ async function adminTeam() {
       (() => { const c = el("input", { type: "checkbox", style: "width:24px;min-height:24px" }); sb.from("app_settings").select("value").eq("key", "team_board").maybeSingle().then(({ data }) => { c.checked = !!(data && data.value === true); });
         c.onchange = async () => { const { error } = await sb.from("app_settings").upsert({ key: "team_board", value: c.checked }); toast(error ? error.message : c.checked ? "Team board on for riders" : "Team board off"); }; return c; })(),
       "Show the team board to riders"),
-    el("p", { className: "note", textContent: "Create logins in Supabase: Authentication, Users, Add user. They appear here as Pending. Set their role to switch them on. Only the owner can make admins." }));
+    el("p", { className: "note", textContent: "Create logins in Supabase: Authentication, Users, Add user. They appear here as Pending. Type their name (shown across the app) and set their role to switch them on. Only the owner can make admins." }));
   const tb = el("tbody");
   for (const p of A.riders) {
     const sel = el("select", { style: "min-height:38px" });
     for (const r of ["pending", "rider", "admin", "owner", "disabled"]) sel.append(el("option", { value: r, textContent: r[0].toUpperCase() + r.slice(1), selected: r === p.role }));
     sel.disabled = p.id === me.id;
     sel.onchange = async () => { const { error } = await sb.from("profiles").update({ role: sel.value }).eq("id", p.id); if (error) { toast(error.message); sel.value = p.role; } else { p.role = sel.value; toast("Role updated"); } };
-    tb.append(el("tr", {}, el("td", { textContent: (p.full_name || "") + (p.nickname ? ` ("${p.nickname}")` : "") }), el("td", { textContent: p.email || "" }), el("td", {}, sel)));
+    const nm = el("input", { value: p.full_name || "", placeholder: "e.g. Blaize Smith", style: "min-height:38px;min-width:140px" });
+    nm.onchange = async () => { const v = nm.value.trim(); if (!v) { nm.value = p.full_name || ""; return; } const { error } = await sb.from("profiles").update({ full_name: v }).eq("id", p.id); if (error) { toast(error.message); nm.value = p.full_name || ""; } else { p.full_name = v; toast("Name saved"); } };
+    tb.append(el("tr", {}, el("td", {}, nm, p.nickname ? el("div", { className: "note", textContent: `"${p.nickname}"` }) : ""), el("td", { className: "note", textContent: p.email || "" }), el("td", {}, sel)));
   }
   box.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", { textContent: "Name" }), el("th", { textContent: "Email" }), el("th", { textContent: "Role" }))), tb)));
   $("panel").append(box);
