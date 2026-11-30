@@ -342,7 +342,7 @@ const doneOk = d => d.pending || d.verified || d.approved_by;
 function bbox(lines) { let a = 90, b = 180, c = -90, d = -180; for (const l of lines) for (const p of l) { a = Math.min(a, p[0]); c = Math.max(c, p[0]); b = Math.min(b, p[1]); d = Math.max(d, p[1]); } return [a, b, c, d]; }
 
 async function riderBoot() {
-  $("tabs").hidden = true; $("gps").hidden = false; startGps();
+  R.tab = R.tab || "today"; riderTabs(); $("gps").hidden = false; startGps();
   const today = melbToday();
   let jobs = store.get("fdld.jobs", null);
   const { data, error } = await sb.from("jobs").select("*, shifts(*)").eq("rider_id", me.id).eq("work_date", today).order("created_at");
@@ -626,6 +626,140 @@ async function flushAll(force) {
 }
 window.addEventListener("online", () => flushAll());
 
+/* ================= RIDER: Me and Team tabs ================= */
+let trailLayer = null;
+function riderTabs() {
+  const t = $("tabs"); t.hidden = false;
+  t.replaceChildren(...[["today", "Today"], ["me", "Me"], ["team", "Team"]].map(([k, l]) => el("button", { textContent: l, className: k === (R.tab || "today") ? "on" : "", onclick: () => riderTab(k) })));
+  sizeTop();
+}
+function riderTab(k) {
+  R.tab = k; riderTabs(); closeSheet();
+  if (k === "today") { $("panel").hidden = true; if (trailLayer) trailLayer.clearLayers(); if (job) renderRider(); else riderBoot(); return; }
+  $("panel").hidden = false; $("dock").hidden = true; $("panel").replaceChildren(el("p", { className: "note", textContent: "Loading..." })); sizeTop();
+  (k === "me" ? meView : teamView)();
+}
+const avatarEl = (p, size = 72) => {
+  const ok = p && p.avatar && String(p.avatar).startsWith("data:image/");
+  if (ok) return el("img", { src: p.avatar, alt: "", style: `width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;flex:none;border:3px solid var(--orange)` });
+  const ini = ((p && (p.nickname || p.full_name || p.first_name)) || "?").trim().slice(0, 1).toUpperCase();
+  return el("div", { textContent: ini, style: `width:${size}px;height:${size}px;border-radius:50%;flex:none;background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:${size / 2.4}px;border:3px solid var(--orange)` });
+};
+function resizeImage(file, max = 160) {
+  return new Promise((res, rej) => {
+    const img = new Image(); img.onload = () => {
+      const s = Math.min(img.width, img.height), c = document.createElement("canvas"); c.width = c.height = max;
+      c.getContext("2d").drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, max, max);
+      res(c.toDataURL("image/jpeg", 0.8));
+    }; img.onerror = rej; img.src = URL.createObjectURL(file);
+  });
+}
+function editProfile() {
+  let avatar = me.avatar || null;
+  const prev = el("div", {}, avatarEl(me, 90));
+  const file = el("input", { type: "file", accept: "image/*", style: "min-height:auto;border:0;padding:8px 0" });
+  file.onchange = async () => { try { avatar = await resizeImage(file.files[0]); prev.replaceChildren(avatarEl({ ...me, avatar }, 90)); } catch (e) { toast("Could not read that photo"); } };
+  const nick = el("input", { value: me.nickname || "", maxLength: 30, placeholder: "e.g. Turbo" });
+  const bio = el("input", { value: me.bio || "", maxLength: 200, placeholder: "A line about you" });
+  const err = el("div", { className: "err" });
+  modal([el("h3", { textContent: "Edit my profile" }), el("div", { style: "display:flex;justify-content:center;margin:8px 0" }, prev),
+    el("label", { textContent: "Photo" }), file, el("label", { textContent: "Nickname" }), nick, el("label", { textContent: "About me" }), bio, err,
+    el("button", { className: "go", textContent: "Save", onclick: async () => {
+      const upd = { nickname: nick.value.trim() || null, bio: bio.value.trim() || null, avatar };
+      const { error } = await sb.from("profiles").update(upd).eq("id", me.id);
+      if (error) { err.textContent = error.message; return; }
+      Object.assign(me, upd); store.set("fdld.me", me); closeModal(); toast("Profile saved"); meView();
+    } }), el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
+}
+function riderTotals(rows) {
+  const sum = (rs, f) => rs.reduce((a, r) => a + (+r[f] || 0), 0);
+  const today = melbToday(), d = new Date(today + "T00:00:00"), dow = (d.getDay() + 6) % 7;
+  const monday = new Date(d.getTime() - dow * 864e5).toISOString().slice(0, 10);
+  const pick = f => rows.filter(f);
+  const pack = rs => ({ ver: sum(rs, "streets_verified"), del: sum(rs, "delivered"), km: sum(rs, "km_ridden"), hrs: sum(rs, "hours_worked"), njm: sum(rs, "no_junk_mail"), shifts: rs.length });
+  const byDay = {};
+  for (const r of rows) { const x = byDay[r.work_date] || (byDay[r.work_date] = { ver: 0, done: 0, del: 0, km: 0 }); x.ver += +r.streets_verified || 0; x.done += +r.streets_done || 0; x.del += +r.delivered || 0; x.km += +r.km_ridden || 0; }
+  const days = Object.keys(byDay).sort();
+  let streak = 0, best = 0;
+  for (const k of days) { const x = byDay[k]; if (x.done > 0 && x.ver === x.done) { streak++; best = Math.max(best, streak); } else streak = 0; }
+  const all = pack(rows);
+  return { today: pack(pick(r => r.work_date === today)), week: pack(pick(r => r.work_date >= monday)), all,
+    bestVer: Math.max(0, ...days.map(k => byDay[k].ver)), bestDel: Math.max(0, ...days.map(k => byDay[k].del)), bestKm: Math.max(0, ...days.map(k => byDay[k].km)),
+    bestStreak: best, early: rows.some(r => +new Date(r.started_at).toLocaleString("en-AU", { timeZone: "Australia/Melbourne", hour: "numeric", hour12: false }) < 7) };
+}
+const BADGES = [
+  ["First shift", "Finish your first shift", t => t.all.shifts >= 1, t => `${t.all.shifts}/1`],
+  ["Century", "100 verified streets", t => t.all.ver >= 100, t => `${fmt(t.all.ver)}/100`],
+  ["Street machine", "500 verified streets", t => t.all.ver >= 500, t => `${fmt(t.all.ver)}/500`],
+  ["1,000 club", "1,000 verified streets", t => t.all.ver >= 1000, t => `${fmt(t.all.ver)}/1,000`],
+  ["10K drop", "10,000 delivered", t => t.all.del >= 10000, t => `${fmt(t.all.del)}/10,000`],
+  ["50K legend", "50,000 delivered", t => t.all.del >= 50000, t => `${fmt(t.all.del)}/50,000`],
+  ["Perfect five", "5 work days in a row, every street verified", t => t.bestStreak >= 5, t => `${t.bestStreak}/5`],
+  ["Early bird", "Start a shift before 7am", t => t.early, () => "Not yet"],
+  ["Road warrior", "Ride 100 km", t => t.all.km >= 100, t => `${Math.round(t.all.km)}/100 km`],
+  ["Sharp eye", "Spot 100 No Junk Mail", t => t.all.njm >= 100, t => `${fmt(t.all.njm)}/100`]];
+const tile = (big, small) => el("div", { style: "background:#F6F8FA;border-radius:12px;padding:10px;text-align:center" }, el("div", { style: "font-size:24px;font-weight:800;color:var(--navy);font-variant-numeric:tabular-nums", textContent: big }), el("div", { className: "note", textContent: small }));
+async function meView() {
+  const P = $("panel");
+  const { data: rows, error } = await sb.from("shift_report").select("*").order("work_date", { ascending: false }).limit(1000);
+  if (R.tab !== "me") return;
+  const t = riderTotals(rows || []);
+  const since = me.created_at ? new Date(me.created_at).toLocaleDateString("en-AU", { month: "long", year: "numeric" }) : "";
+  const profile = el("div", { className: "box2", style: "display:flex;gap:14px;align-items:center" }, avatarEl(me, 76),
+    el("div", { className: "grow" }, el("h3", { style: "margin:0", textContent: me.full_name || "" }),
+      me.nickname ? el("div", { style: "color:var(--orange);font-weight:700", textContent: `"${me.nickname}"` }) : "",
+      el("div", { className: "note", textContent: me.bio || "Add a line about yourself." }),
+      since ? el("div", { className: "note", textContent: `Riding with FDLD since ${since}` }) : ""),
+    el("button", { className: "plain mini", textContent: "Edit", onclick: editProfile }));
+  const statBox = (title, s) => el("div", { className: "box2" }, el("h3", { textContent: title }),
+    el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:8px" }, tile(fmt(s.ver), "verified streets"), tile(fmt(s.del), "delivered"), tile(s.km.toFixed(1), "km ridden"), tile(s.hrs.toFixed(1), "hours")));
+  const bests = el("div", { className: "box2" }, el("h3", { textContent: "Personal bests" }),
+    el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:8px" }, tile(fmt(t.bestVer), "streets in a day"), tile(fmt(t.bestDel), "delivered in a day"), tile(t.bestKm.toFixed(1), "km in a day"), tile(String(t.bestStreak), "perfect days in a row")));
+  const badges = el("div", { className: "box2" }, el("h3", { textContent: `Badges · ${BADGES.filter(b => b[2](t)).length} of ${BADGES.length}` }));
+  for (const [name, desc, got, prog] of BADGES) {
+    const g = got(t);
+    badges.append(el("div", { className: "row", style: `padding:8px 0;border-top:1px solid var(--line);opacity:${g ? 1 : .55}` },
+      el("div", { textContent: g ? "★" : "☆", style: `font-size:26px;width:32px;text-align:center;color:${g ? "var(--orange)" : "#98A2AD"}` }),
+      el("div", { className: "grow" }, el("b", { textContent: name }), el("div", { className: "note", textContent: desc })),
+      el("span", { className: "pill " + (g ? "p-green" : "p-grey"), textContent: g ? "Earned" : prog(t) })));
+  }
+  const hist = el("div", { className: "box2" }, el("h3", { textContent: "My shifts" }));
+  if (!(rows || []).length) hist.append(el("p", { className: "note", textContent: "Your shifts will show here after your first day." }));
+  for (const r of (rows || []).slice(0, 30)) {
+    hist.append(el("div", { style: "padding:10px 0;border-top:1px solid var(--line)" },
+      el("div", { className: "row" }, el("b", { className: "grow", textContent: `${new Date(r.work_date + "T00:00:00").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" })} · ${niceSub(r.suburb_id)}` }),
+        el("button", { className: "plain mini", textContent: "My trail", onclick: () => showTrail(r) })),
+      el("div", { className: "note", textContent: `${r.hours_worked}h · ${r.delivered != null ? fmt(r.delivered) + " delivered · " : ""}${r.streets_verified}/${r.streets_done} streets verified · ${r.no_junk_mail} No Junk Mail · ${r.km_ridden} km` })));
+  }
+  P.replaceChildren(profile, statBox("Today", t.today), statBox("This week", t.week), statBox("All time", t.all), bests, badges, hist);
+  if (error) P.append(el("p", { className: "err", textContent: error.message }));
+}
+async function showTrail(r) {
+  const pts = await fetchAll(() => sb.from("gps_points").select("lat,lon,t").eq("shift_id", r.shift_id).order("t")).catch(() => []);
+  if (!pts.length) { toast("No GPS saved for that day"); return; }
+  R.tab = "today"; riderTabs(); $("panel").hidden = true; if (job) renderRider();
+  if (!trailLayer) trailLayer = L.layerGroup().addTo(map);
+  trailLayer.clearLayers();
+  const line = L.polyline(pts.map(p => [p.lat, p.lon]), { color: "#1E6FD9", weight: 4, opacity: .85 }).addTo(trailLayer);
+  map.fitBounds(line.getBounds(), { padding: [20, 20] });
+  toast(`Your trail from ${new Date(r.work_date + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "short" })}. Tap Today to clear.`, null, 5000);
+}
+async function teamView() {
+  const P = $("panel");
+  const { data, error } = await sb.rpc("team_board");
+  if (R.tab !== "team") return;
+  const box = el("div", { className: "box2" }, el("h3", { textContent: "Team board · last 7 days" }),
+    el("p", { className: "note", textContent: "Ranked by verified streets per hour. Only streets your GPS proves count, so ride them properly." }));
+  if (error) box.append(el("p", { className: "err", textContent: error.message }));
+  else if (!(data || []).length) box.append(el("p", { textContent: "The team board is switched off or nobody has verified streets yet this week." }));
+  (data || []).forEach((r, i) => box.append(el("div", { className: "row", style: `padding:10px 8px;border-radius:12px;margin-top:6px;background:${r.is_me ? "#EAF7EF" : "#F6F8FA"}` },
+    el("div", { textContent: String(i + 1), style: "font-size:22px;font-weight:800;width:28px;text-align:center;color:" + (i === 0 ? "var(--orange)" : "var(--navy)") }),
+    avatarEl(r, 44),
+    el("div", { className: "grow" }, el("b", { textContent: r.first_name + (r.is_me ? " (you)" : "") }), r.nickname ? el("div", { className: "note", textContent: `"${r.nickname}"` }) : ""),
+    el("div", { style: "text-align:right" }, el("div", { style: "font-weight:800;font-size:18px", textContent: `${r.per_hour}/hr` }), el("div", { className: "note", textContent: `${fmt(r.verified)} streets` })))));
+  P.replaceChildren(box);
+}
+
 /* ================= ADMIN ================= */
 let A = { clients: [], suburb: null, streets: [], comps: [], pins: [], refs: {}, client: "", riders: [], suburbs: [] };
 async function adminBoot() {
@@ -638,7 +772,7 @@ async function adminBoot() {
 }
 async function adminLists() {
   const { data: s } = await sb.from("suburbs").select("id,name").order("name"); A.suburbs = s || [];
-  const { data: r } = await sb.from("profiles").select("id,full_name,email,role").order("full_name"); A.riders = r || [];
+  const { data: r } = await sb.from("profiles").select("id,full_name,email,role,nickname").order("full_name"); A.riders = r || [];
   const { data: c, error: ce } = await sb.from("clients").select("id,name,active,low_stock_alert").order("name"); A.clients = ce ? null : (c || []);
 }
 const clientNames = () => A.clients ? A.clients.filter(c => c.active).map(c => c.name) : CLIENTS;
@@ -1061,6 +1195,10 @@ async function adminReports() {
 async function adminTeam() {
   await adminLists();
   const box = el("div", { className: "box2" }, el("h3", { textContent: "Team" }),
+    el("label", { style: "display:flex;gap:10px;align-items:center;font-size:16px;color:var(--ink);margin:4px 0 12px" },
+      (() => { const c = el("input", { type: "checkbox", style: "width:24px;min-height:24px" }); sb.from("app_settings").select("value").eq("key", "team_board").maybeSingle().then(({ data }) => { c.checked = !!(data && data.value === true); });
+        c.onchange = async () => { const { error } = await sb.from("app_settings").upsert({ key: "team_board", value: c.checked }); toast(error ? error.message : c.checked ? "Team board on for riders" : "Team board off"); }; return c; })(),
+      "Show the team board to riders"),
     el("p", { className: "note", textContent: "Create logins in Supabase: Authentication, Users, Add user. They appear here as Pending. Set their role to switch them on. Only the owner can make admins." }));
   const tb = el("tbody");
   for (const p of A.riders) {
@@ -1068,7 +1206,7 @@ async function adminTeam() {
     for (const r of ["pending", "rider", "admin", "owner", "disabled"]) sel.append(el("option", { value: r, textContent: r[0].toUpperCase() + r.slice(1), selected: r === p.role }));
     sel.disabled = p.id === me.id;
     sel.onchange = async () => { const { error } = await sb.from("profiles").update({ role: sel.value }).eq("id", p.id); if (error) { toast(error.message); sel.value = p.role; } else { p.role = sel.value; toast("Role updated"); } };
-    tb.append(el("tr", {}, el("td", { textContent: p.full_name || "" }), el("td", { textContent: p.email || "" }), el("td", {}, sel)));
+    tb.append(el("tr", {}, el("td", { textContent: (p.full_name || "") + (p.nickname ? ` ("${p.nickname}")` : "") }), el("td", { textContent: p.email || "" }), el("td", {}, sel)));
   }
   box.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", { textContent: "Name" }), el("th", { textContent: "Email" }), el("th", { textContent: "Role" }))), tb)));
   $("panel").append(box);
