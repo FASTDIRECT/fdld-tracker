@@ -757,7 +757,7 @@ async function teamView() {
     avatarEl(r, 44),
     el("div", { className: "grow" }, el("b", { textContent: r.first_name + (r.is_me ? " (you)" : "") }), r.nickname ? el("div", { className: "note", textContent: `"${r.nickname}"` }) : ""),
     el("div", { style: "text-align:right" }, el("div", { style: "font-weight:800;font-size:18px", textContent: `${r.per_hour}/hr` }), el("div", { className: "note", textContent: `${fmt(r.verified)} streets` })))));
-  P.replaceChildren(box);
+  P.replaceChildren(notifBox(), box);
 }
 
 /* ================= CHAT ================= */
