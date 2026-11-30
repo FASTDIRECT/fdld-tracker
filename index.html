@@ -599,7 +599,11 @@ function startGps() {
 function stopGps() { if (watchId !== null) navigator.geolocation.clearWatch(watchId); watchId = null; releaseWake(); }
 async function keepAwake() { try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {} }
 function releaseWake() { try { wakeLock && wakeLock.release(); } catch (e) {} wakeLock = null; }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && shift && !shift.ended_at) { keepAwake(); flushAll(); } });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (me && job && job.work_date !== melbToday() && (!shift || shift.ended_at)) { location.reload(); return; }
+  if (shift && !shift.ended_at) { keepAwake(); flushAll(); }
+});
 
 let flushing = false;
 async function flushAll(force) {
@@ -898,7 +902,7 @@ async function adminJobs(arg) {
       store.set("fdld.lastClient", client.value.trim()); toast("Job assigned"); adminTab("jobs");
     } }));
   const list = el("div", { className: "box2" }, el("h3", { textContent: "Jobs (last 7 days and upcoming)" }));
-  const { data: jobs } = await sb.from("jobs").select("*, shifts(id,started_at,ended_at,paused_since,loaded_confirmed)").gte("work_date", new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)).order("work_date").order("created_at");
+  const { data: jobs } = await sb.from("jobs").select("*, shifts(id,started_at,ended_at,paused_since,loaded_confirmed,start_street)").gte("work_date", new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)).order("work_date").order("created_at");
   const tb = el("tbody");
   for (const j of jobs || []) {
     const s = one(j.shifts);
@@ -914,7 +918,7 @@ async function adminJobs(arg) {
               const { error } = await sb.rpc("admin_end_shift", { p_shift: s.id, p_delivered: n }); if (error) { err.textContent = error.message; return; }
               closeModal(); toast("Shift finished"); adminTab("jobs"); } }),
             el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]); } }) : "";
-    tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st), el("td", { textContent: `${j.created_by ? riderName(j.created_by) : "Unknown"} · ${new Date(j.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` }), el("td", {}, del)));
+    tb.append(el("tr", {}, el("td", { textContent: j.work_date.slice(5) }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st, s ? el("div", { className: "note", textContent: `Started ${new Date(s.started_at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}${s.start_street ? " on " + s.start_street : ""}` }) : ""), el("td", { textContent: `${j.created_by ? riderName(j.created_by) : "Unknown"} · ${new Date(j.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` }), el("td", {}, del)));
   }
   list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", "Booked by", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
   if (!(jobs || []).length) list.append(el("p", { className: "note", textContent: "No upcoming jobs." }));
