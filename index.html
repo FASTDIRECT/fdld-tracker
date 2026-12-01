@@ -1511,6 +1511,30 @@ async function adminClients() {
   const { data: inv, error } = await sb.from("client_inventory").select("*").order("name");
   if (error) { P.append(el("p", { className: "err", textContent: error.message })); return; }
   const { data: plans } = await sb.from("client_plans").select("*").order("target_date", { nullsFirst: false });
+  const today = melbToday();
+  const [cJobs, cComps, cNjm] = await Promise.all([
+    fetchAll(() => sb.from("jobs").select("id,client,work_date,suburb_id,extra_suburbs,stock_loaded,rider_id,shifts(id,ended_at,loaded_confirmed,stock_left)").order("work_date")).catch(() => []),
+    fetchAll(() => sb.from("street_completions").select("client,suburb_id,street_key,completed_at")).catch(() => []),
+    fetchAll(() => sb.from("no_junk_mail").select("shift_id,suburb_id").eq("status", "active")).catch(() => [])]);
+  if (A.tab !== "clients") return;
+  const shiftClient = {}; for (const j of cJobs) for (const sh of [].concat(j.shifts || [])) shiftClient[sh.id] = j.client;
+  A.subCount = A.subCount || {};
+  const needSubs = [...new Set(cComps.map(x => x.suburb_id))].filter(id => A.subCount[id] == null);
+  await Promise.all(needSubs.map(async id => { const { count } = await sb.from("streets").select("key", { count: "exact", head: true }).eq("suburb_id", id); A.subCount[id] = count || 0; }));
+  const perf = name => {
+    const jobs = cJobs.filter(j => j.client === name);
+    const done = jobs.filter(j => { const sh = one(j.shifts); return sh && sh.ended_at; });
+    const delivered = done.reduce((a, j) => { const sh = one(j.shifts); return a + Math.max(0, (sh.loaded_confirmed ?? j.stock_loaded) - (sh.stock_left || 0)); }, 0);
+    const next = jobs.find(j => j.work_date >= today && !(one(j.shifts) || {}).ended_at);
+    const lastJob = [...done].reverse()[0];
+    const njm = cNjm.filter(n => shiftClient[n.shift_id] === name);
+    const subs = {};
+    for (const x of cComps.filter(x => x.client === name)) { const o = subs[x.suburb_id] || (subs[x.suburb_id] = { keys: new Set(), last: "", njm: 0, delivered: 0 }); o.keys.add(x.street_key); if (x.completed_at > o.last) o.last = x.completed_at; }
+    for (const n of njm) if (subs[n.suburb_id]) subs[n.suburb_id].njm++;
+    for (const j of done) if (subs[j.suburb_id]) { const sh = one(j.shifts); subs[j.suburb_id].delivered += Math.max(0, (sh.loaded_confirmed ?? j.stock_loaded) - (sh.stock_left || 0)); }
+    return { jobs: done.length, delivered, next, lastJob, njm: njm.length, subs };
+  };
+  const shortDate = d => new Date(d.length > 10 ? d : d + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "2-digit" });
   for (const c of inv || []) {
     if (!c.active) continue;
     const low = c.balance < c.low_stock_alert;
@@ -1531,6 +1555,32 @@ async function adminClients() {
       el("div", { className: "duo" },
         el("button", { className: "plain", textContent: "Plan a suburb", onclick: () => planModal(c) }),
         el("button", { className: "plain", textContent: "Stock history", onclick: () => stockHistory(c) })));
+    const pf = perf(c.name);
+    const rate = pf.delivered ? (pf.njm / pf.delivered * 1000).toFixed(1) : "0";
+    card.append(el("h4", { style: "margin:14px 0 6px", textContent: "Performance" }),
+      el("div", { style: "display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px" },
+        tile(fmt(pf.delivered), "delivered"), tile(String(pf.jobs), "jobs done"), tile(String(Object.keys(pf.subs).length), "suburbs")),
+      el("div", { style: "display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px" },
+        tile(pf.lastJob ? shortDate(pf.lastJob.work_date) : "None", "last job"),
+        tile(pf.next ? shortDate(pf.next.work_date) : "None", pf.next ? `next · ${riderName(pf.next.rider_id)} ${niceSub(pf.next.suburb_id)}` : "next booked"),
+        tile(rate, `No Junk Mail per 1,000 (${pf.njm} total)`)));
+    if (!pf.next) card.append(el("p", { className: "note", style: "color:#B42318;margin:6px 0 0", textContent: "Nothing booked for this client yet." }));
+    const subRows = Object.entries(pf.subs).sort((a, b) => b[1].last.localeCompare(a[1].last));
+    if (subRows.length) {
+      const tb = el("tbody");
+      for (const [id, o] of subRows) {
+        const tot = A.subCount[id] || 0, pct = tot ? Math.min(100, Math.round(o.keys.size / tot * 100)) : 0;
+        tb.append(el("tr", { style: "cursor:pointer", onclick: () => { A.suburb = id; adminTab("map"); } },
+          el("td", { textContent: niceSub(id) }),
+          el("td", {}, el("span", { className: "pill " + (pct >= 95 ? "p-green" : pct > 0 ? "p-amber" : "p-grey"), textContent: pct + "%" })),
+          el("td", { textContent: shortDate(o.last.slice(0, 10)) }),
+          el("td", { className: "n", textContent: o.delivered ? fmt(o.delivered) : "" }),
+          el("td", { className: "n", textContent: String(o.njm) })));
+      }
+      card.append(el("details", { style: "margin-top:10px" }, el("summary", { style: "font-weight:700;cursor:pointer", textContent: `Suburbs delivered (${subRows.length})` }),
+        el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Suburb", "Streets", "Last", "Delivered", "NJM"].map((h, i) => el("th", { className: i > 2 ? "n" : "", textContent: h })))), tb)),
+        el("p", { className: "note", textContent: "Streets = share of the suburb's streets ticked for this client. Tap a suburb to open it on the map. Delivered counts against the job's main suburb." })));
+    }
     const mine = (plans || []).filter(p => p.client_id === c.id && p.status !== "done");
     if (mine.length) {
       card.append(el("h4", { style: "margin:14px 0 4px", textContent: "Planned suburbs" }));
