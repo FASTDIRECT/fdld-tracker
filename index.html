@@ -796,7 +796,19 @@ async function meView() {
         el("button", { className: "plain mini", textContent: "My trail", onclick: () => showTrail(r) })),
       el("div", { className: "note", textContent: `${r.hours_worked}h · ${r.delivered != null ? fmt(r.delivered) + " delivered · " : ""}${r.streets_verified}/${r.streets_done} streets verified · ${r.no_junk_mail} No Junk Mail · ${r.km_ridden} km` })));
   }
-  P.replaceChildren(profile, notifBox(), statBox("Today", t.today), statBox("This week", t.week), statBox("All time", t.all), bests, badges, hist);
+  const { data: myJobs } = await sb.from("jobs").select("id,work_date,suburb_id,extra_suburbs,client,stock_loaded").eq("rider_id", me.id).gte("work_date", melbToday()).order("work_date").limit(30);
+  if (R.tab !== "me") return;
+  const upc = el("div", { className: "box2" }, el("h3", { textContent: "My upcoming jobs" }));
+  if (!(myJobs || []).length) upc.append(el("p", { className: "note", textContent: "Nothing booked yet. New jobs show here as soon as the office books them." }));
+  for (const j of myJobs || []) {
+    const d = new Date(j.work_date + "T00:00:00").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
+    const hol = typeof VIC_HOLIDAYS !== "undefined" && VIC_HOLIDAYS[j.work_date];
+    upc.append(el("div", { style: "padding:10px 0;border-top:1px solid var(--line)" },
+      el("div", { className: "row" }, el("b", { className: "grow", textContent: (j.work_date === melbToday() ? "Today · " : "") + d }), el("span", { className: "pill p-grey", textContent: `${fmt(j.stock_loaded)} items` })),
+      el("div", { className: "note", textContent: `${[j.suburb_id, ...(j.extra_suburbs || [])].map(niceSub).join(" + ")} · ${j.client}` }),
+      hol ? el("div", { style: "color:#C92A2A;font-size:13px", textContent: `Public holiday: ${hol}` }) : ""));
+  }
+  P.replaceChildren(profile, upc, notifBox(), statBox("Today", t.today), statBox("This week", t.week), statBox("All time", t.all), bests, badges, hist);
   if (error) P.append(el("p", { className: "err", textContent: error.message }));
 }
 async function showTrail(r) {
@@ -1250,10 +1262,10 @@ function editJob(j, s) {
       closeModal(); toast("Job updated"); adminTab("jobs");
     } }), el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
 }
-async function adminJobs(arg) {
+function jobForm(arg) {
   const riders = A.riders.filter(r => ["rider", "admin", "owner"].includes(r.role));
   const rSel = el("select"); rSel.append(el("option", { value: "", textContent: riders.length ? "Choose rider" : "No riders yet (see Team)" }));
-  for (const r of riders) rSel.append(el("option", { value: r.id, textContent: riderName(r.id) + (r.role === "rider" ? "" : ` (${r.role})`) }));
+  for (const r of riders) rSel.append(el("option", { value: r.id, textContent: riderName(r.id) + (r.role === "rider" ? "" : ` (${r.role})`), selected: !!(arg && (arg.rider === r.id || (!arg.rider && A.jf && A.jf.rider === r.id))) }));
   const subName = id => (A.suburbs.find(x => x.id === id) || {}).name || "";
   const dl = el("datalist", { id: "subList" }); for (const x of A.suburbs) dl.append(el("option", { value: x.name }));
   const sSel = el("input", { placeholder: "Type any suburb, e.g. Camberwell", autocomplete: "off", value: (arg && arg.suburb) || subName(A.suburb) });
@@ -1292,32 +1304,176 @@ async function adminJobs(arg) {
       if (error) { err.textContent = error.message; return; }
       store.set("fdld.lastClient", client.value.trim()); toast("Job assigned"); adminTab("jobs");
     } }));
-  const list = el("div", { className: "box2" }, el("h3", { textContent: "Jobs (last 7 days and upcoming)" }));
-  const { data: jobs } = await sb.from("jobs").select("*, shifts(id,started_at,ended_at,paused_since,loaded_confirmed,start_street)").gte("work_date", new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)).order("work_date").order("created_at");
-  const tb = el("tbody");
-  for (const j of jobs || []) {
-    const s = one(j.shifts);
-    const st = !s ? el("span", { className: "pill p-grey", textContent: "Not started" }) : s.ended_at ? el("span", { className: "pill p-green", textContent: "Finished" }) : el("span", { className: "pill p-amber", textContent: s.paused_since ? "Paused" : "Working" });
-    const del = !s ? el("button", { className: "danger mini", textContent: "Delete", onclick: async () => { const { error } = await sb.from("jobs").delete().eq("id", j.id); if (error) toast(error.message); else adminTab("jobs"); } })
-      : !s.ended_at ? el("button", { className: "plain mini", textContent: "Finish", onclick: () => {
-          const loaded = s.loaded_confirmed ?? j.stock_loaded;
-          const inp = el("input", { type: "number", inputMode: "numeric", placeholder: "e.g. 2500" }); const err = el("div", { className: "err" });
-          modal([el("h3", { textContent: `Finish ${riderName(j.rider_id)}'s shift` }), el("p", { className: "note", textContent: `Use this if the rider forgot to tap Finish day. Loaded: ${fmt(loaded)}.` }),
-            el("label", { textContent: "How many were delivered?" }), inp, err,
-            el("button", { className: "go", textContent: "Finish shift", onclick: async () => {
-              const n = parseInt(inp.value, 10); if (isNaN(n) || n < 0 || n > loaded) { err.textContent = `Enter 0 to ${loaded}`; return; }
-              const { error } = await sb.rpc("admin_end_shift", { p_shift: s.id, p_delivered: n }); if (error) { err.textContent = error.message; return; }
-              closeModal(); toast("Shift finished"); adminTab("jobs"); } }),
-            el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]); } }) : "";
-    const edit = el("button", { className: "plain mini", textContent: "Edit", onclick: () => editJob(j, s) });
-    tb.append(el("tr", {}, el("td", { textContent: j.work_date.split("-").reverse().join("/") }), el("td", { textContent: riderName(j.rider_id) }), el("td", { textContent: [j.suburb_id, ...(j.extra_suburbs || [])].join(" + ") }), el("td", { textContent: j.client }), el("td", { className: "n", textContent: j.stock_loaded }), el("td", {}, st, s ? el("div", { className: "note", textContent: `Started ${new Date(s.started_at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}${s.start_street ? " on " + s.start_street : ""}` }) : ""), el("td", { textContent: `${j.created_by ? riderName(j.created_by) : "Unknown"} · ${new Date(j.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` }), el("td", {}, edit, " ", del)));
-  }
-  list.append(el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Date", "Rider", "Suburb", "Client", "Loaded", "Status", "Booked by", ""].map((h, i) => el("th", { textContent: h, className: i === 4 ? "n" : "" })))), tb)));
-  if (!(jobs || []).length) list.append(el("p", { className: "note", textContent: "No upcoming jobs." }));
-  form.hidden = !arg;
-  const newBtn = el("button", { className: "go", style: "margin:0 0 12px", textContent: arg ? "Hide new job form" : "+ New job", onclick: () => { form.hidden = !form.hidden; newBtn.textContent = form.hidden ? "+ New job" : "Hide new job form"; if (!form.hidden) form.scrollIntoView({ behavior: "smooth" }); } });
-  $("panel").append(newBtn, form, list);
+  return form;
 }
+
+/* ---------- JOBS: calendar, needs booking, today, upcoming, done ---------- */
+const VIC_HOLIDAYS = {
+  "2026-01-01": "New Year's Day", "2026-01-26": "Australia Day", "2026-03-09": "Labour Day", "2026-04-03": "Good Friday",
+  "2026-04-04": "Easter Saturday", "2026-04-05": "Easter Sunday", "2026-04-06": "Easter Monday", "2026-04-25": "ANZAC Day",
+  "2026-06-08": "King's Birthday", "2026-09-25": "AFL Grand Final Friday", "2026-11-03": "Melbourne Cup Day",
+  "2026-12-25": "Christmas Day", "2026-12-26": "Boxing Day", "2026-12-28": "Boxing Day holiday",
+  "2027-01-01": "New Year's Day", "2027-01-26": "Australia Day", "2027-03-08": "Labour Day", "2027-03-26": "Good Friday",
+  "2027-03-27": "Easter Saturday", "2027-03-28": "Easter Sunday", "2027-03-29": "Easter Monday", "2027-04-25": "ANZAC Day",
+  "2027-06-14": "King's Birthday", "2027-09-24": "AFL Grand Final Friday (TBC)", "2027-11-02": "Melbourne Cup Day",
+  "2027-12-25": "Christmas Day", "2027-12-26": "Boxing Day", "2027-12-27": "Christmas holiday", "2027-12-28": "Boxing Day holiday",
+  "2028-01-01": "New Year's Day", "2028-01-03": "New Year holiday", "2028-01-26": "Australia Day" };
+const CLIENT_COLOURS = ["#F26A21", "#1E6FD9", "#2B8A3E", "#7048E8", "#D6336C", "#0C8599", "#E8590C", "#5C940D"];
+const clientColour = name => { const i = (A.clients || []).findIndex(c => c.name === name); if (i >= 0) return CLIENT_COLOURS[i % CLIENT_COLOURS.length]; let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return CLIENT_COLOURS[h % CLIENT_COLOURS.length]; };
+const isoDay = d => new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())).toISOString().slice(0, 10);
+const addDays = (iso, n) => { const d = new Date(iso + "T00:00:00"); d.setDate(d.getDate() + n); return isoDay(d); };
+const dayLabel = iso => new Date(iso + "T00:00:00").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
+const jobSubs = j => [j.suburb_id, ...(j.extra_suburbs || [])];
+function jobStatus(s) { return !s ? ["Booked", "p-grey"] : s.ended_at ? ["Finished", "p-green"] : s.paused_since ? ["Paused", "p-amber"] : s.delivering_at ? ["Delivering", "p-green"] : ["Travelling", "p-amber"]; }
+
+function finishShiftModal(j, s) {
+  const loaded = s.loaded_confirmed ?? j.stock_loaded;
+  const inp = el("input", { type: "number", inputMode: "numeric", placeholder: "e.g. 2500" }); const err = el("div", { className: "err" });
+  modal([el("h3", { textContent: `Finish ${riderName(j.rider_id)}'s shift` }), el("p", { className: "note", textContent: `Use this if the rider forgot to tap Finish day. Loaded: ${fmt(loaded)}.` }),
+    el("label", { textContent: "How many were delivered?" }), inp, err,
+    el("button", { className: "go", textContent: "Finish shift", onclick: async () => {
+      const n = parseInt(inp.value, 10); if (isNaN(n) || n < 0 || n > loaded) { err.textContent = `Enter 0 to ${loaded}`; return; }
+      const { error } = await sb.rpc("admin_end_shift", { p_shift: s.id, p_delivered: n }); if (error) { err.textContent = error.message; return; }
+      closeModal(); toast("Shift finished"); adminTab("jobs"); } }),
+    el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
+}
+
+async function jobDetail(j, info) {
+  const s = one(j.shifts), [stTxt, stCls] = jobStatus(s);
+  const { data: comps } = await sb.from("street_completions").select("street_key,suburb_id,sides,verified,approved_by,completed_at").eq("job_id", j.id).order("completed_at");
+  const rep = info.rep[s && s.id] || {};
+  const rows = [
+    ["Delivery date", dayLabel(j.work_date) + (VIC_HOLIDAYS[j.work_date] ? ` (${VIC_HOLIDAYS[j.work_date]})` : "")],
+    ["Rider", riderName(j.rider_id)], ["Client", j.client], ["Suburbs", jobSubs(j).map(niceSub).join(" + ")],
+    ["Items", s && s.loaded_confirmed != null && s.loaded_confirmed !== j.stock_loaded ? `${fmt(j.stock_loaded)} assigned, ${fmt(s.loaded_confirmed)} loaded` : fmt(j.stock_loaded)],
+    ["Progress", `${info.pct(j)}% of the area's streets`],
+    s ? ["Clocked on", tm(s.started_at) + (s.start_street ? " on " + s.start_street : "")] : null,
+    s && s.delivering_at ? ["Arrived", `${tm(s.delivering_at)} (travel ${hhmm((Date.parse(s.delivering_at) - Date.parse(s.started_at)) / 1000)})`] : null,
+    s && s.ended_at ? ["Finished", `${tm(s.ended_at)} · ${rep.delivering_hours ?? "?"} h delivering, ${rep.hours_worked ?? "?"} h total`] : null,
+    s && s.ended_at ? ["Delivered", fmt((s.loaded_confirmed ?? j.stock_loaded) - (s.stock_left || 0))] : null,
+    s ? ["Streets", `${rep.streets_done ?? (comps || []).length} ticked, ${rep.streets_verified ?? "?"} GPS verified`] : null,
+    s ? ["No Junk Mail", String(rep.no_junk_mail ?? 0)] : null,
+    ["Booked by", `${j.created_by ? riderName(j.created_by) : "Unknown"} · ${new Date(j.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`]].filter(Boolean);
+  const body = [el("div", { style: "margin-bottom:8px" }, el("span", { className: "pill " + stCls, textContent: stTxt }), " ", el("span", { className: "pill", style: `background:${clientColour(j.client)};color:#fff`, textContent: j.client })),
+    el("table", {}, el("tbody", {}, ...rows.map(([k, v]) => el("tr", {}, el("td", { className: "note", style: "white-space:nowrap;padding-right:10px", textContent: k }), el("td", { style: "white-space:normal", textContent: v })))))];
+  if ((comps || []).length) body.push(el("details", { style: "margin-top:10px" }, el("summary", { style: "font-weight:700;cursor:pointer", textContent: `Street list (${comps.length})` }),
+    ...comps.map(c => el("div", { className: "note", style: "padding:4px 0;border-bottom:1px solid var(--line)", textContent: `${niceSub(c.street_key)}${c.sides === "one" ? " (one side)" : ""} · ${tm(c.completed_at)}${c.verified || c.approved_by ? "" : " · GPS check failed"}` }))));
+  const acts = [el("div", { className: "duo", style: "margin-top:0" },
+    el("button", { className: "plain", textContent: "Edit", onclick: () => { closeSheet(); editJob(j, s); } }),
+    el("button", { className: "plain", textContent: s && !s.ended_at ? "Watch live" : "Show on map", onclick: () => { closeSheet(); if (s && !s.ended_at) { A.liveSel = s.id; A.liveFollow = true; adminTab("live"); } else { A.suburb = j.suburb_id; adminTab("map"); } } }))];
+  if (s && !s.ended_at) acts.push(el("button", { className: "plain", style: "width:100%;margin-top:8px", textContent: "Finish shift for rider", onclick: () => { closeSheet(); finishShiftModal(j, s); } }));
+  if (!s) acts.push(el("button", { className: "danger", style: "width:100%;margin-top:8px", textContent: "Delete job", onclick: async () => { const { error } = await sb.from("jobs").delete().eq("id", j.id); if (error) toast(error.message); else { closeSheet(); toast("Job deleted"); adminTab("jobs"); } } }));
+  openSheet(`${niceSub(j.suburb_id)} · ${riderName(j.rider_id)}`, body, acts);
+}
+
+function jobCard(j, info) {
+  const s = one(j.shifts), [stTxt, stCls] = jobStatus(s), pct = info.pct(j), rep = info.rep[s && s.id] || {};
+  const extra = [];
+  if (s && s.ended_at) extra.push(`${fmt((s.loaded_confirmed ?? j.stock_loaded) - (s.stock_left || 0))} delivered`, `${rep.delivering_hours ?? "?"} h delivering`);
+  else extra.push(`${fmt(s && s.loaded_confirmed != null ? s.loaded_confirmed : j.stock_loaded)} items`);
+  if (s) extra.push(`${rep.no_junk_mail ?? 0} No Junk Mail`);
+  return el("div", { style: `padding:10px 12px;border-radius:12px;margin-bottom:8px;cursor:pointer;background:#fff;border:1px solid var(--line);border-left:6px solid ${clientColour(j.client)}`, onclick: () => jobDetail(j, info) },
+    el("div", { className: "row" }, el("b", { className: "grow", textContent: `${riderName(j.rider_id)} · ${jobSubs(j).map(niceSub).join(" + ")}` }), el("span", { className: "pill " + stCls, textContent: stTxt })),
+    el("div", { className: "note", textContent: `${j.client} · ${extra.join(" · ")}` }),
+    s ? el("div", { style: "height:6px;background:#EEF1F4;border-radius:3px;margin-top:6px;overflow:hidden" }, el("div", { style: `height:100%;width:${pct}%;background:var(--green)` })) : "",
+    s ? el("div", { className: "note", style: "font-size:12px", textContent: `${pct}% of the area's streets done` }) : "");
+}
+
+async function adminJobs(arg) {
+  const P = $("panel");
+  const today = melbToday();
+  A.jobsMonth = A.jobsMonth || today.slice(0, 7);
+  A.jf = A.jf || { client: "", rider: "" };
+  const form = jobForm(arg); form.hidden = !arg;
+  const newBtn = el("button", { className: "go", style: "margin:0 0 12px", textContent: arg ? "Hide new job form" : "+ New job", onclick: () => { form.hidden = !form.hidden; newBtn.textContent = form.hidden ? "+ New job" : "Hide new job form"; if (!form.hidden) form.scrollIntoView({ behavior: "smooth" }); } });
+
+  const fc = el("select", { style: "min-height:40px" }); fc.append(el("option", { value: "", textContent: "All clients" }));
+  for (const c of clientNames()) fc.append(el("option", { value: c, textContent: c, selected: c === A.jf.client }));
+  const fr = el("select", { style: "min-height:40px" }); fr.append(el("option", { value: "", textContent: "All riders" }));
+  for (const r of A.riders.filter(r => ["rider", "admin", "owner"].includes(r.role))) fr.append(el("option", { value: r.id, textContent: riderName(r.id), selected: r.id === A.jf.rider }));
+  fc.onchange = () => { A.jf.client = fc.value; adminTab("jobs"); }; fr.onchange = () => { A.jf.rider = fr.value; adminTab("jobs"); };
+  const filters = el("div", { className: "duo", style: "margin:0 0 12px" }, fc, fr);
+
+  const [y, m] = A.jobsMonth.split("-").map(Number);
+  const first = new Date(y, m - 1, 1), last = new Date(y, m, 0);
+  const gridStart = addDays(isoDay(first), -((first.getDay() + 6) % 7));
+  const gridEnd = addDays(isoDay(last), 6 - ((last.getDay() + 6) % 7));
+  const from = [gridStart, addDays(today, -14)].sort()[0], to = [gridEnd, addDays(today, 21)].sort()[1];
+  const { data: jobsRaw, error } = await sb.from("jobs").select("*, shifts(id,started_at,delivering_at,ended_at,paused_since,loaded_confirmed,stock_left,start_street)")
+    .gte("work_date", from).lte("work_date", to).order("work_date").order("created_at");
+  if (A.tab !== "jobs") return;
+  if (error) { P.append(el("p", { className: "err", textContent: error.message })); return; }
+  const jobs = (jobsRaw || []).filter(j => (!A.jf.client || j.client === A.jf.client) && (!A.jf.rider || j.rider_id === A.jf.rider));
+  const ids = jobs.map(j => j.id);
+  const comps = ids.length ? await fetchAll(() => sb.from("street_completions").select("job_id,sides").in("job_id", ids)).catch(() => []) : [];
+  const repRows = await fetchAll(() => sb.from("shift_report").select("shift_id,no_junk_mail,delivering_hours,hours_worked,streets_done,streets_verified").gte("work_date", from)).catch(() => []);
+  const rep = {}; for (const r of repRows) rep[r.shift_id] = r;
+  A.subCount = A.subCount || {};
+  for (const id of new Set(jobs.flatMap(jobSubs))) if (A.subCount[id] == null) { const { count } = await sb.from("streets").select("key", { count: "exact", head: true }).eq("suburb_id", id); A.subCount[id] = count || 0; }
+  const doneBy = {}; for (const c of comps) { const d = doneBy[c.job_id] || (doneBy[c.job_id] = 0); doneBy[c.job_id] = d + (c.sides === "one" ? 0.5 : 1); }
+  const info = { rep, pct: j => { const tot = jobSubs(j).reduce((a, id) => a + (A.subCount[id] || 0), 0); return tot ? Math.min(100, Math.round((doneBy[j.id] || 0) / tot * 100)) : 0; } };
+  const byDay = {}; for (const j of jobs) (byDay[j.work_date] = byDay[j.work_date] || []).push(j);
+
+  // calendar
+  const monthName = first.toLocaleDateString("en-AU", { month: "long", year: "numeric" });
+  const shift = n => { const d = new Date(y, m - 1 + n, 1); A.jobsMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; adminTab("jobs"); };
+  const grid = el("div", { style: "display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px" });
+  for (const w of ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) grid.append(el("div", { className: "note", style: "text-align:center;font-size:12px;font-weight:700", textContent: w }));
+  for (let d = gridStart; d <= gridEnd; d = addDays(d, 1)) {
+    const inMonth = d.slice(0, 7) === A.jobsMonth, hol = VIC_HOLIDAYS[d], list = byDay[d] || [], wknd = [5, 6].includes((new Date(d + "T00:00:00").getDay() + 6) % 7);
+    const cell = el("div", { style: `min-height:74px;border-radius:8px;padding:3px;cursor:pointer;overflow:hidden;background:${hol ? "#FFF0F0" : wknd ? "#F3F5F7" : "#fff"};border:${d === today ? "2px solid var(--orange)" : "1px solid var(--line)"};opacity:${inMonth ? 1 : .45}`, onclick: () => daySheet(d, byDay[d] || [], info) },
+      el("div", { style: `font-weight:${d === today ? 800 : 600};font-size:13px;color:${hol ? "#C92A2A" : "var(--ink)"}`, textContent: String(Number(d.slice(8))) }));
+    if (hol) cell.append(el("div", { style: "font-size:9.5px;line-height:1.15;color:#C92A2A;margin-bottom:2px", textContent: hol }));
+    for (const j of list.slice(0, hol ? 1 : 2)) cell.append(el("div", { style: `background:${clientColour(j.client)};color:#fff;font-size:10px;line-height:1.2;border-radius:4px;padding:1px 3px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`, textContent: `${riderName(j.rider_id)} ${niceSub(j.suburb_id)}` }));
+    if (list.length > (hol ? 1 : 2)) cell.append(el("div", { style: "font-size:10px;color:var(--muted);margin-top:1px", textContent: `+${list.length - (hol ? 1 : 2)} more` }));
+    grid.append(cell);
+  }
+  const legendClients = [...new Set(jobs.map(j => j.client))];
+  const cal = el("div", { className: "box2" },
+    el("div", { className: "row", style: "margin-bottom:8px" },
+      el("button", { className: "plain mini", textContent: "‹", "aria-label": "Previous month", onclick: () => shift(-1) }),
+      el("h3", { className: "grow", style: "margin:0;text-align:center", textContent: monthName }),
+      el("button", { className: "plain mini", textContent: "Today", onclick: () => { A.jobsMonth = today.slice(0, 7); adminTab("jobs"); } }),
+      el("button", { className: "plain mini", textContent: "›", "aria-label": "Next month", onclick: () => shift(1) })),
+    grid,
+    el("div", { className: "legend", style: "margin-top:8px" }, ...legendClients.map(c => el("span", {}, el("i", { className: "dot", style: `background:${clientColour(c)};height:10px;width:10px;border-radius:3px` }), c)),
+      el("span", {}, el("i", { className: "dot", style: "background:#FFC9C9;height:10px;width:10px;border-radius:3px" }), "Public holiday")),
+    el("p", { className: "note", style: "margin:6px 0 0", textContent: "Tap any day to see or book jobs." }));
+
+  // needs booking
+  const nb = el("div", { className: "box2" }, el("h3", { textContent: "Needs booking" }));
+  if (A.clients) {
+    const { data: plans } = await sb.from("client_plans").select("*").neq("status", "done").order("target_date", { nullsFirst: false });
+    const cName = id => (A.clients.find(c => c.id === id) || {}).name || "";
+    const open = (plans || []).filter(p => !A.jf.client || cName(p.client_id) === A.jf.client).filter(p => !(jobsRaw || []).some(j => j.client === cName(p.client_id) && jobSubs(j).includes(p.suburb_name.toUpperCase()) && j.work_date >= today));
+    if (!open.length) nb.append(el("p", { className: "note", textContent: "Nothing waiting. Plan suburbs for a client in the Clients tab and they show here until booked." }));
+    for (const p of open) nb.append(el("div", { className: "row", style: `padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap;gap:6px` },
+      el("i", { style: `width:8px;align-self:stretch;border-radius:4px;background:${clientColour(cName(p.client_id))}` }),
+      el("div", { className: "grow" }, el("b", { textContent: `${p.suburb_name} · ${cName(p.client_id)}` }), el("div", { className: "note", textContent: [p.target_date ? "By " + dayLabel(p.target_date) : "", p.quantity ? fmt(p.quantity) + " items" : ""].filter(Boolean).join(" · ") || "No date set" })),
+      el("button", { className: "go mini", style: "width:auto;margin:0", textContent: "Book", onclick: () => adminTab("jobs", { client: cName(p.client_id), suburb: p.suburb_name, date: p.target_date }) })));
+  }
+
+  // today / upcoming / done
+  const tdy = el("div", { className: "box2" }, el("h3", { textContent: `Today · ${dayLabel(today)}${VIC_HOLIDAYS[today] ? " · " + VIC_HOLIDAYS[today] : ""}` }));
+  const tj = byDay[today] || []; if (!tj.length) tdy.append(el("p", { className: "note", textContent: "No jobs today." })); for (const j of tj) tdy.append(jobCard(j, info));
+  const up = el("div", { className: "box2" }, el("h3", { textContent: "Coming up (next 3 weeks)" }));
+  const upDays = Object.keys(byDay).filter(d => d > today && d <= addDays(today, 21)).sort();
+  if (!upDays.length) up.append(el("p", { className: "note", textContent: "Nothing booked yet." }));
+  for (const d of upDays) { up.append(el("div", { style: "font-weight:700;margin:10px 0 6px", textContent: dayLabel(d) + (VIC_HOLIDAYS[d] ? ` · ${VIC_HOLIDAYS[d]}` : "") })); for (const j of byDay[d]) up.append(jobCard(j, info)); }
+  const dn = el("details", { className: "box2" }, el("summary", { style: "font-weight:700;font-size:17px;cursor:pointer", textContent: "Done (last 14 days)" }));
+  const doneDays = Object.keys(byDay).filter(d => d < today && d >= addDays(today, -14)).sort().reverse();
+  if (!doneDays.length) dn.append(el("p", { className: "note", textContent: "No past jobs yet." }));
+  for (const d of doneDays) { dn.append(el("div", { style: "font-weight:700;margin:10px 0 6px", textContent: dayLabel(d) })); for (const j of byDay[d]) dn.append(jobCard(j, info)); }
+  P.append(newBtn, form, filters, cal, nb, tdy, up, dn);
+}
+function daySheet(d, list, info) {
+  const body = [VIC_HOLIDAYS[d] ? el("div", { style: "color:#C92A2A;font-weight:700;margin-bottom:6px", textContent: `Public holiday: ${VIC_HOLIDAYS[d]}` }) : ""];
+  if (!list.length) body.push(el("p", { className: "note", textContent: "Nothing booked on this day." }));
+  for (const j of list) body.push(jobCard(j, info));
+  openSheet(new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" }), body,
+    d >= melbToday() ? [el("button", { className: "go", style: "margin-top:0", textContent: "+ Book a job on this day", onclick: () => { closeSheet(); adminTab("jobs", { date: d }); } })] : []);
+}
+
 
 const fmt = n => Number(n || 0).toLocaleString("en-AU");
 function numModal(title, help, labelTxt, allowNeg, onSave) {
