@@ -281,9 +281,42 @@ function drawPins(pins, tappable) {
   pinLayer.clearLayers();
   for (const p of pins) {
     if (!tappable) { L.marker([p.lat, p.lon], { icon: pinIcon, interactive: false }).addTo(pinLayer); continue; }
-    L.circleMarker([p.lat, p.lon], { radius: 6, color: "#fff", weight: 2, fillColor: "#E5484D", fillOpacity: 1 }).addTo(pinLayer)
-      .bindPopup(`<b>No Junk Mail</b><br>${p.created_at ? new Date(p.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : ""}${p.street_key ? " · " + String(p.street_key).toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : ""}${p.rider_id && typeof riderName === "function" ? "<br>" + riderName(p.rider_id) : ""}`);
+    const cm = L.circleMarker([p.lat, p.lon], { radius: 6, color: "#fff", weight: 2, fillColor: "#E5484D", fillOpacity: 1 }).addTo(pinLayer);
+    if (typeof A !== "undefined" && A.pins === pins && p.id) { cm.bindPopup(() => njmPopup(p, cm)); continue; }
+    cm.bindPopup(`<b>No Junk Mail</b><br>${p.created_at ? new Date(p.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : ""}${p.street_key ? " · " + String(p.street_key).toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : ""}${p.rider_id && typeof riderName === "function" ? "<br>" + riderName(p.rider_id) : ""}`);
   }
+}
+
+function njmPopup(p, cm) {
+  const when = p.created_at ? new Date(p.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
+  return el("div", { style: "min-width:180px" }, el("b", { textContent: "No Junk Mail" }),
+    el("div", { textContent: [when, p.street_key ? niceSub(p.street_key) : ""].filter(Boolean).join(" · ") }),
+    p.rider_id ? el("div", { textContent: riderName(p.rider_id) }) : "",
+    el("div", { style: "display:flex;gap:6px;margin-top:8px" },
+      el("button", { className: "plain mini", textContent: "Move", onclick: () => njmMove(p, cm) }),
+      el("button", { className: "danger mini", textContent: "Delete", onclick: async () => {
+        if (!confirm("Delete this No Junk Mail pin?")) return;
+        const { error } = await sb.from("no_junk_mail").update({ status: "removed" }).eq("id", p.id);
+        if (error) { toast(error.message); return; }
+        A.pins = A.pins.filter(x => x.id !== p.id); map.closePopup(); restyleAdmin(); toast("Pin deleted"); } })));
+}
+function njmMove(p, cm) {
+  map.closePopup(); cm.setStyle({ opacity: .3, fillOpacity: .3 });
+  const mk = L.marker([p.lat, p.lon], { draggable: true, icon: L.divIcon({ className: "", html: '<div style="width:30px;height:30px;border-radius:50%;background:#E5484D;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.4)"></div>', iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
+  toast("Drag the pin to the right letterbox, then tap it to save");
+  const done = async save => {
+    const ll = mk.getLatLng(); map.removeLayer(mk);
+    if (!save) { cm.setStyle({ opacity: 1, fillOpacity: 1 }); return; }
+    const near = A.streets && A.streets.length ? nearestStreet(A.streets, [ll.lat, ll.lng]) : null;
+    const upd = { lat: ll.lat, lon: ll.lng }; if (near && near.dist < 80) upd.street_key = near.street.key;
+    const { error } = await sb.from("no_junk_mail").update(upd).eq("id", p.id);
+    if (error) { toast(error.message); cm.setStyle({ opacity: 1, fillOpacity: 1 }); return; }
+    Object.assign(p, upd); restyleAdmin(); toast("Pin moved");
+  };
+  mk.bindPopup(() => el("div", {}, el("b", { textContent: "Save this spot?" }), el("div", { style: "display:flex;gap:6px;margin-top:8px" },
+    el("button", { className: "go mini", style: "width:auto;margin:0", textContent: "Save", onclick: () => done(true) }),
+    el("button", { className: "plain mini", textContent: "Cancel", onclick: () => done(false) }))));
+  mk.on("dragend", () => mk.openPopup());
 }
 
 async function fetchAll(q) {
@@ -373,7 +406,7 @@ async function riderBoot() {
   let jobs = store.get("fdld.jobs", null);
   const { data, error } = await sb.from("jobs").select("*, shifts(*)").eq("rider_id", me.id).eq("work_date", today).order("created_at");
   if (!error) { jobs = data; store.set("fdld.jobs", data); }
-  jobs = (jobs || []).filter(j => j.work_date === today);
+  jobs = (jobs || []).filter(j => j.work_date === today && !j.cancelled_at);
   const pick = jobs.find(j => { const s = one(j.shifts); return !s || !s.ended_at; }) || jobs.at(-1);
   if (!pick) {
     $("tTitle").textContent = `Hi ${me.full_name || ""}`; $("tSub").textContent = "No job assigned for today";
@@ -796,7 +829,8 @@ async function meView() {
         el("button", { className: "plain mini", textContent: "My trail", onclick: () => showTrail(r) })),
       el("div", { className: "note", textContent: `${r.hours_worked}h · ${r.delivered != null ? fmt(r.delivered) + " delivered · " : ""}${r.streets_verified}/${r.streets_done} streets verified · ${r.no_junk_mail} No Junk Mail · ${r.km_ridden} km` })));
   }
-  const { data: myJobs } = await sb.from("jobs").select("id,work_date,suburb_id,extra_suburbs,client,stock_loaded").eq("rider_id", me.id).gte("work_date", melbToday()).order("work_date").limit(30);
+  const { data: myJobsAll } = await sb.from("jobs").select("*").eq("rider_id", me.id).gte("work_date", melbToday()).order("work_date").limit(40);
+  const myJobs = (myJobsAll || []).filter(j => !j.cancelled_at);
   if (R.tab !== "me") return;
   const upc = el("div", { className: "box2" }, el("h3", { textContent: "My upcoming jobs" }));
   if (!(myJobs || []).length) upc.append(el("p", { className: "note", textContent: "Nothing booked yet. New jobs show here as soon as the office books them." }));
@@ -1069,8 +1103,9 @@ async function adminMap() {
   $("dock").replaceChildren(el("div", { className: "duo", style: "margin-top:0" },
     el("button", { className: "plain", textContent: "Suburb and filters", onclick: () => modal([filterBox()]) }),
     el("button", { className: "plain", textContent: "Refresh", onclick: () => openSuburb(A.suburb) })));
-  const { data: mine } = await sb.from("jobs").select("id").eq("rider_id", me.id).eq("work_date", melbToday()).limit(1);
-  if (mine && mine.length) $("dock").append(el("button", { className: "start", style: "margin-top:8px;min-height:52px;font-size:18px", textContent: "Go to my delivery job today", onclick: () => { $("tabs").hidden = true; streetLayer.clearLayers(); pinLayer.clearLayers(); extraLayer.clearLayers(); riderBoot(); } }));
+  const { data: mineAll } = await sb.from("jobs").select("*").eq("rider_id", me.id).eq("work_date", melbToday());
+  const mine = (mineAll || []).filter(j => !j.cancelled_at);
+  if (mine.length) $("dock").append(el("button", { className: "start", style: "margin-top:8px;min-height:52px;font-size:18px", textContent: "Go to my delivery job today", onclick: () => { $("tabs").hidden = true; streetLayer.clearLayers(); pinLayer.clearLayers(); extraLayer.clearLayers(); riderBoot(); } }));
   sizeTop();
   if (!A.suburb) { if (A.suburbs[0]) await openSuburb(A.suburbs[0].id); else modal([filterBox()]); }
 }
@@ -1275,11 +1310,49 @@ function jobForm(arg) {
   const dt = el("input", { type: "date", value: (arg && arg.date && arg.date >= melbToday()) ? arg.date : melbToday() });
   const stock = el("input", { type: "number", inputMode: "numeric", min: 0, placeholder: "e.g. 3000" });
   const err = el("div", { className: "err" });
+  // repeat booking
+  const rpt = el("input", { type: "checkbox", style: "width:24px;min-height:24px" });
+  const wk = [true, true, true, true, true, false, false];
+  const wkRow = el("div", { style: "display:flex;gap:4px;flex-wrap:wrap;margin:6px 0" });
+  const until = el("input", { type: "date" });
+  const skipHol = el("input", { type: "checkbox", checked: true, style: "width:22px;min-height:22px" });
+  const rptInfo = el("div", { className: "note", style: "font-weight:700" });
+  const rptDates = () => { const out = []; if (!rpt.checked) return [dt.value]; if (!until.value || until.value < dt.value) return out;
+    for (let d = dt.value; d <= until.value && out.length < 61; d = addDays(d, 1)) { const wd = (new Date(d + "T00:00:00").getDay() + 6) % 7; if (wk[wd] && !(skipHol.checked && VIC_HOLIDAYS[d])) out.push(d); } return out; };
+  const paintRpt = () => { const ds = rptDates(); rptBox.hidden = !rpt.checked; rptInfo.textContent = !rpt.checked ? "" : ds.length ? `${ds.length} jobs: ${dayLabel(ds[0])} to ${dayLabel(ds.at(-1))}` + (ds.length > 60 ? " (60 max)" : "") : "Pick the days and an end date"; };
+  ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].forEach((n, i) => { const b = el("button", { className: wk[i] ? "go mini" : "plain mini", style: "width:auto;margin:0;min-width:46px", textContent: n }); b.onclick = () => { wk[i] = !wk[i]; b.className = wk[i] ? "go mini" : "plain mini"; paintRpt(); }; wkRow.append(b); });
+  const rptBox = el("div", { hidden: true, style: "background:#F6F8FA;border-radius:12px;padding:10px;margin-top:6px" }, el("div", { className: "note", textContent: "Book on these days" }), wkRow,
+    el("label", { textContent: "Until" }), until, el("label", { style: "display:flex;gap:8px;align-items:center;color:var(--ink);font-size:15px" }, skipHol, "Skip public holidays"), rptInfo);
+  rpt.onchange = () => { if (rpt.checked && !until.value) { const d = new Date(dt.value + "T00:00:00"); until.value = addDays(dt.value, (4 - ((d.getDay() + 6) % 7) + 7) % 7 || 4); } paintRpt(); };
+  until.oninput = paintRpt; skipHol.onchange = paintRpt; dt.addEventListener("input", paintRpt);
+  // suburb history
+  const hist = el("div", { className: "note", style: "margin:4px 0 0" });
+  let histTimer = null;
+  const paintHist = () => { clearTimeout(histTimer); histTimer = setTimeout(async () => {
+    const id = (A.suburbs.find(x => x.id === sSel.value.trim().toUpperCase()) || {}).id;
+    hist.replaceChildren(); if (!id) return;
+    const [cs, { data: js }] = await Promise.all([
+      fetchAll(() => sb.from("street_completions").select("client,street_key,completed_at").eq("suburb_id", id)).catch(() => []),
+      sb.from("jobs").select("*").eq("suburb_id", id).gte("work_date", melbToday()).order("work_date")]);
+    if (A.subCount == null) A.subCount = {};
+    if (A.subCount[id] == null) { const { count } = await sb.from("streets").select("key", { count: "exact", head: true }).eq("suburb_id", id); A.subCount[id] = count || 0; }
+    const by = {}; for (const c of cs) { const o = by[c.client] || (by[c.client] = { keys: new Set(), last: "" }); o.keys.add(c.street_key); if (c.completed_at > o.last) o.last = c.completed_at; }
+    const lines = Object.entries(by).sort((a, b) => b[1].last.localeCompare(a[1].last)).map(([cl, o]) => {
+      const days = Math.floor((Date.now() - Date.parse(o.last)) / 864e5), pct = A.subCount[id] ? Math.round(o.keys.size / A.subCount[id] * 100) : 0;
+      const warn = cl === client.value && days < 42;
+      return el("div", { style: warn ? "color:#B42318;font-weight:700" : "", textContent: `${cl}: last done ${days === 0 ? "today" : days + " days ago"} (${new Date(o.last).toLocaleDateString("en-AU", { day: "numeric", month: "short" })}), ${pct}% of streets${warn ? ". Recently done for this client" : ""}` });
+    });
+    const upc = (js || []).filter(j => !j.cancelled_at).map(j => el("div", { style: "color:#9A5B00", textContent: `Already booked ${dayLabel(j.work_date)}: ${riderName(j.rider_id)} for ${j.client}` }));
+    hist.append(el("b", { textContent: `${niceSub(id)} history` }), ...(lines.length ? lines : [el("div", { textContent: "Never delivered here yet." })]), ...upc);
+  }, 400); };
+  sSel.addEventListener("change", paintHist); sSel.addEventListener("input", paintHist); client.addEventListener("change", paintHist);
+  if (sSel.value) paintHist();
   const form = el("div", { className: "box2" }, el("h3", { textContent: "Assign a job" }),
-    el("label", { textContent: "Rider" }), rSel, el("label", { textContent: "Suburb (pick a loaded one or type any Victorian suburb)" }), sSel, dl,
+    el("label", { textContent: "Rider" }), rSel, el("label", { textContent: "Suburb (pick a loaded one or type any Victorian suburb)" }), sSel, dl, hist,
     el("label", { textContent: "Also include these suburbs (optional, separate with commas)" }), extraInp,
     el("label", { textContent: "Client" }), client, el("label", { textContent: "Date" }), dt,
-    el("label", { textContent: "Items loaded on the bike" }), stock, err,
+    el("label", { textContent: "Items loaded on the bike (each day)" }), stock,
+    el("label", { style: "display:flex;gap:10px;align-items:center;color:var(--ink);font-size:16px;margin-top:12px" }, rpt, "Repeat on more days"), rptBox, err,
     el("button", { className: "go", textContent: "Assign job", onclick: async () => {
       const n = parseInt(stock.value, 10);
       const typed = sSel.value.trim();
@@ -1299,10 +1372,15 @@ function jobForm(arg) {
         if (id !== sub && !extras.includes(id)) extras.push(id);
       }
       err.textContent = "";
-      const row = { rider_id: rSel.value, suburb_id: sub, client: client.value.trim(), work_date: dt.value, stock_loaded: n }; if (extras.length) row.extra_suburbs = extras;
-      const { error } = await sb.from("jobs").insert(row);
+      const dates = rptDates().slice(0, 60);
+      if (!dates.length) { err.textContent = "No days picked. Check the days and end date."; return; }
+      const rows = dates.map(d => { const row = { rider_id: rSel.value, suburb_id: sub, client: client.value.trim(), work_date: d, stock_loaded: n }; if (extras.length) row.extra_suburbs = extras; return row; });
+      let error;
+      if (rows.length === 1) ({ error } = await sb.from("jobs").insert(rows[0]));
+      else { ({ error } = await sb.rpc("book_jobs", { p_rows: rows })); if (error && /function|schema cache/i.test(error.message)) ({ error } = await sb.from("jobs").insert(rows)); }
       if (error) { err.textContent = error.message; return; }
-      store.set("fdld.lastClient", client.value.trim()); toast("Job assigned"); adminTab("jobs");
+      A.jobsMonth = dates[0].slice(0, 7);
+      toast(rows.length === 1 ? "Job assigned" : `${rows.length} jobs booked`); adminTab("jobs");
     } }));
   return form;
 }
@@ -1324,7 +1402,7 @@ const isoDay = d => new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()
 const addDays = (iso, n) => { const d = new Date(iso + "T00:00:00"); d.setDate(d.getDate() + n); return isoDay(d); };
 const dayLabel = iso => new Date(iso + "T00:00:00").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
 const jobSubs = j => [j.suburb_id, ...(j.extra_suburbs || [])];
-function jobStatus(s) { return !s ? ["Booked", "p-grey"] : s.ended_at ? ["Finished", "p-green"] : s.paused_since ? ["Paused", "p-amber"] : s.delivering_at ? ["Delivering", "p-green"] : ["Travelling", "p-amber"]; }
+function jobStatus(s, j) { if (j && j.cancelled_at && !s) return ["Cancelled", "p-red"]; return !s ? ["Booked", "p-grey"] : s.ended_at ? ["Finished", "p-green"] : s.paused_since ? ["Paused", "p-amber"] : s.delivering_at ? ["Delivering", "p-green"] : ["Travelling", "p-amber"]; }
 
 function finishShiftModal(j, s) {
   const loaded = s.loaded_confirmed ?? j.stock_loaded;
@@ -1339,9 +1417,15 @@ function finishShiftModal(j, s) {
 }
 
 async function jobDetail(j, info) {
-  const s = one(j.shifts), [stTxt, stCls] = jobStatus(s);
+  const s = one(j.shifts), [stTxt, stCls] = jobStatus(s, j);
   const { data: comps } = await sb.from("street_completions").select("street_key,suburb_id,sides,verified,approved_by,completed_at").eq("job_id", j.id).order("completed_at");
   const rep = info.rep[s && s.id] || {};
+  const [{ data: changes }, { data: pauses }, gps] = await Promise.all([
+    sb.from("job_changes").select("*").eq("job_id", j.id).order("changed_at"),
+    s ? sb.from("shift_pauses").select("*").eq("shift_id", s.id).order("started_at") : Promise.resolve({ data: [] }),
+    s ? fetchAll(() => sb.from("gps_points").select("lat,lon,t").eq("shift_id", s.id).order("t")).catch(() => []) : Promise.resolve([])]);
+  const pauseMin = (pauses || []).reduce((a, x) => a + ((x.ended_at ? Date.parse(x.ended_at) : Date.now()) - Date.parse(x.started_at)) / 60000, 0);
+  const stops = findStops(gps, pauses || [], s && s.delivering_at);
   const rows = [
     ["Delivery date", dayLabel(j.work_date) + (VIC_HOLIDAYS[j.work_date] ? ` (${VIC_HOLIDAYS[j.work_date]})` : "")],
     ["Rider", riderName(j.rider_id)], ["Client", j.client], ["Suburbs", jobSubs(j).map(niceSub).join(" + ")],
@@ -1353,28 +1437,75 @@ async function jobDetail(j, info) {
     s && s.ended_at ? ["Delivered", fmt((s.loaded_confirmed ?? j.stock_loaded) - (s.stock_left || 0))] : null,
     s ? ["Streets", `${rep.streets_done ?? (comps || []).length} ticked, ${rep.streets_verified ?? "?"} GPS verified`] : null,
     s ? ["No Junk Mail", String(rep.no_junk_mail ?? 0)] : null,
+    s && s.ended_at && rep.delivering_hours > 0 ? ["Speed", `${fmt(Math.round(((s.loaded_confirmed ?? j.stock_loaded) - (s.stock_left || 0)) / rep.delivering_hours))} items per hour`] : null,
+    s ? ["Pauses", (pauses || []).length ? `${pauses.length} · ${Math.round(pauseMin)} min total` : "None"] : null,
+    s ? ["Stopped (no pause)", stops.length ? `${stops.length} · ${Math.round(stops.reduce((a, x) => a + x.min, 0))} min total` : "None over 5 min"] : null,
+    j.cancelled_at ? ["Cancelled", j.cancel_reason || ""] : null,
     ["Booked by", `${j.created_by ? riderName(j.created_by) : "Unknown"} · ${new Date(j.created_at).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`]].filter(Boolean);
   const body = [el("div", { style: "margin-bottom:8px" }, el("span", { className: "pill " + stCls, textContent: stTxt }), " ", el("span", { className: "pill", style: `background:${clientColour(j.client)};color:#fff`, textContent: j.client })),
     el("table", {}, el("tbody", {}, ...rows.map(([k, v]) => el("tr", {}, el("td", { className: "note", style: "white-space:nowrap;padding-right:10px", textContent: k }), el("td", { style: "white-space:normal", textContent: v })))))];
+  if ((pauses || []).length || stops.length) body.push(el("details", { style: "margin-top:10px" }, el("summary", { style: "font-weight:700;cursor:pointer", textContent: "Pause and stop log" }),
+    ...[...(pauses || []).map(x => ({ t: x.started_at, txt: `Paused ${tm(x.started_at)} to ${x.ended_at ? tm(x.ended_at) : "now"} (${Math.round(((x.ended_at ? Date.parse(x.ended_at) : Date.now()) - Date.parse(x.started_at)) / 60000)} min)` })),
+        ...stops.map(x => ({ t: x.from, txt: `Stopped without pausing ${tm(x.from)} to ${tm(x.to)} (${Math.round(x.min)} min)`, ll: [x.lat, x.lon] }))]
+      .sort((a, b) => a.t.localeCompare(b.t)).map(x => el("div", { className: "note", style: "padding:4px 0;border-bottom:1px solid var(--line)", textContent: x.txt }))));
+  if ((changes || []).length) body.push(el("details", { style: "margin-top:10px", open: true }, el("summary", { style: "font-weight:700;cursor:pointer", textContent: `Changes (${changes.length})` }),
+    ...changes.map(c => el("div", { className: "note", style: "padding:4px 0;border-bottom:1px solid var(--line)", textContent: `${new Date(c.changed_at).toLocaleDateString("en-AU", { day: "numeric", month: "short" })} · ${c.kind === "moved" ? `Moved ${dayLabel(c.from_date)} to ${dayLabel(c.to_date)}` : `Cancelled (was ${dayLabel(c.from_date)})`} · ${c.reason} · ${c.changed_by ? riderName(c.changed_by) : ""}` }))));
   if ((comps || []).length) body.push(el("details", { style: "margin-top:10px" }, el("summary", { style: "font-weight:700;cursor:pointer", textContent: `Street list (${comps.length})` }),
     ...comps.map(c => el("div", { className: "note", style: "padding:4px 0;border-bottom:1px solid var(--line)", textContent: `${niceSub(c.street_key)}${c.sides === "one" ? " (one side)" : ""} · ${tm(c.completed_at)}${c.verified || c.approved_by ? "" : " · GPS check failed"}` }))));
   const acts = [el("div", { className: "duo", style: "margin-top:0" },
     el("button", { className: "plain", textContent: "Edit", onclick: () => { closeSheet(); editJob(j, s); } }),
     el("button", { className: "plain", textContent: s && !s.ended_at ? "Watch live" : "Show on map", onclick: () => { closeSheet(); if (s && !s.ended_at) { A.liveSel = s.id; A.liveFollow = true; adminTab("live"); } else { A.suburb = j.suburb_id; adminTab("map"); } } }))];
   if (s && !s.ended_at) acts.push(el("button", { className: "plain", style: "width:100%;margin-top:8px", textContent: "Finish shift for rider", onclick: () => { closeSheet(); finishShiftModal(j, s); } }));
-  if (!s) acts.push(el("button", { className: "danger", style: "width:100%;margin-top:8px", textContent: "Delete job", onclick: async () => { const { error } = await sb.from("jobs").delete().eq("id", j.id); if (error) toast(error.message); else { closeSheet(); toast("Job deleted"); adminTab("jobs"); } } }));
+  if (!s) acts.push(el("div", { className: "duo" },
+    el("button", { className: "plain", textContent: j.cancelled_at ? "Rebook on a day" : "Move (rain day)", onclick: () => { closeSheet(); changeJobModal(j, "move"); } }),
+    j.cancelled_at ? el("span") : el("button", { className: "plain", style: "color:#B42318", textContent: "Cancel job", onclick: () => { closeSheet(); changeJobModal(j, "cancel"); } })));
+  if (!s) acts.push(el("button", { className: "danger", style: "width:100%;margin-top:8px", textContent: "Delete (booked by mistake)", onclick: async () => { const { error } = await sb.from("jobs").delete().eq("id", j.id); if (error) toast(error.message); else { closeSheet(); toast("Job deleted"); adminTab("jobs"); } } }));
   openSheet(`${niceSub(j.suburb_id)} · ${riderName(j.rider_id)}`, body, acts);
 }
 
+function findStops(pts, pauses, from) {
+  const out = []; if (!pts || pts.length < 2) return out;
+  const overlap = (f, t) => pauses.reduce((m, p) => { const a = Math.max(Date.parse(f), Date.parse(p.started_at)), b = Math.min(Date.parse(t), p.ended_at ? Date.parse(p.ended_at) : Date.now()); return m + Math.max(0, b - a) / 60000; }, 0);
+  let a = 0;
+  for (let i = 1; i <= pts.length; i++) {
+    const far = i === pts.length || metres([pts[a].lat, pts[a].lon], [pts[i].lat, pts[i].lon]) > 40;
+    if (far) {
+      const min = (Date.parse(pts[i - 1].t) - Date.parse(pts[a].t)) / 60000 - overlap(pts[a].t, pts[i - 1].t);
+      if (min >= 5 && (!from || pts[a].t >= from)) out.push({ from: pts[a].t, to: pts[i - 1].t, min, lat: pts[a].lat, lon: pts[a].lon });
+      a = i;
+    }
+  }
+  return out;
+}
+function changeJobModal(j, mode) {
+  const err = el("div", { className: "err" });
+  const dt = el("input", { type: "date", value: addDays(j.work_date > melbToday() ? j.work_date : melbToday(), 1), min: melbToday() });
+  const why = el("input", { placeholder: "Reason, e.g. Rain" });
+  const chips = el("div", { style: "display:flex;flex-wrap:wrap;gap:6px;margin:6px 0" },
+    ...["Rain", "Too hot", "Rider sick", "Client asked", "Bike issue", "Out of stock"].map(r => el("button", { className: "plain mini", style: "width:auto", textContent: r, onclick: () => { why.value = r; } })));
+  const hol = el("div", { className: "note", style: "color:#C92A2A" });
+  dt.oninput = () => { hol.textContent = VIC_HOLIDAYS[dt.value] ? `Public holiday: ${VIC_HOLIDAYS[dt.value]}` : ""; };
+  modal([el("h3", { textContent: mode === "move" ? `Move ${niceSub(j.suburb_id)} job` : `Cancel ${niceSub(j.suburb_id)} job` }),
+    el("p", { className: "note", textContent: `${riderName(j.rider_id)} · ${j.client} · now ${dayLabel(j.work_date)}` }),
+    mode === "move" ? el("label", { textContent: "New date" }) : "", mode === "move" ? dt : "", hol,
+    el("label", { textContent: "Why?" }), chips, why, err,
+    el("button", { className: mode === "move" ? "go" : "danger", style: "width:100%", textContent: mode === "move" ? "Move job" : "Cancel job", onclick: async () => {
+      if (!why.value.trim()) { err.textContent = "Pick or type a reason."; return; }
+      const { error } = mode === "move" ? await sb.rpc("move_job", { p_job: j.id, p_date: dt.value, p_reason: why.value.trim() }) : await sb.rpc("cancel_job", { p_job: j.id, p_reason: why.value.trim() });
+      if (error) { err.textContent = /function|schema cache/i.test(error.message) ? "Run update 012 in Supabase first." : error.message; return; }
+      closeModal(); toast(mode === "move" ? `Moved to ${dayLabel(dt.value)}. ${riderName(j.rider_id)} has been told.` : `Cancelled. ${riderName(j.rider_id)} has been told.`); adminTab("jobs"); } }),
+    el("button", { className: "close", textContent: "Back", onclick: closeModal })]);
+}
+
 function jobCard(j, info) {
-  const s = one(j.shifts), [stTxt, stCls] = jobStatus(s), pct = info.pct(j), rep = info.rep[s && s.id] || {};
+  const s = one(j.shifts), [stTxt, stCls] = jobStatus(s, j), pct = info.pct(j), rep = info.rep[s && s.id] || {};
   const extra = [];
   if (s && s.ended_at) extra.push(`${fmt((s.loaded_confirmed ?? j.stock_loaded) - (s.stock_left || 0))} delivered`, `${rep.delivering_hours ?? "?"} h delivering`);
   else extra.push(`${fmt(s && s.loaded_confirmed != null ? s.loaded_confirmed : j.stock_loaded)} items`);
   if (s) extra.push(`${rep.no_junk_mail ?? 0} No Junk Mail`);
-  return el("div", { style: `padding:10px 12px;border-radius:12px;margin-bottom:8px;cursor:pointer;background:#fff;border:1px solid var(--line);border-left:6px solid ${clientColour(j.client)}`, onclick: () => jobDetail(j, info) },
+  return el("div", { style: `padding:10px 12px;border-radius:12px;margin-bottom:8px;cursor:pointer;background:#fff;border:1px solid var(--line);border-left:6px solid ${j.cancelled_at && !s ? "#ADB5BD" : clientColour(j.client)};opacity:${j.cancelled_at && !s ? .6 : 1}`, onclick: () => jobDetail(j, info) },
     el("div", { className: "row" }, el("b", { className: "grow", textContent: `${riderName(j.rider_id)} · ${jobSubs(j).map(niceSub).join(" + ")}` }), el("span", { className: "pill " + stCls, textContent: stTxt })),
-    el("div", { className: "note", textContent: `${j.client} · ${extra.join(" · ")}` }),
+    el("div", { className: "note", textContent: j.cancelled_at && !s ? `${j.client} · ${j.cancel_reason || "Cancelled"}` : `${j.client} · ${extra.join(" · ")}` }),
     s ? el("div", { style: "height:6px;background:#EEF1F4;border-radius:3px;margin-top:6px;overflow:hidden" }, el("div", { style: `height:100%;width:${pct}%;background:var(--green)` })) : "",
     s ? el("div", { className: "note", style: "font-size:12px", textContent: `${pct}% of the area's streets done` }) : "");
 }
@@ -1424,7 +1555,7 @@ async function adminJobs(arg) {
     const cell = el("div", { style: `min-height:74px;border-radius:8px;padding:3px;cursor:pointer;overflow:hidden;background:${hol ? "#FFF0F0" : wknd ? "#F3F5F7" : "#fff"};border:${d === today ? "2px solid var(--orange)" : "1px solid var(--line)"};opacity:${inMonth ? 1 : .45}`, onclick: () => daySheet(d, byDay[d] || [], info) },
       el("div", { style: `font-weight:${d === today ? 800 : 600};font-size:13px;color:${hol ? "#C92A2A" : "var(--ink)"}`, textContent: String(Number(d.slice(8))) }));
     if (hol) cell.append(el("div", { style: "font-size:9.5px;line-height:1.15;color:#C92A2A;margin-bottom:2px", textContent: hol }));
-    for (const j of list.slice(0, hol ? 1 : 2)) cell.append(el("div", { style: `background:${clientColour(j.client)};color:#fff;font-size:10px;line-height:1.2;border-radius:4px;padding:1px 3px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`, textContent: `${riderName(j.rider_id)} ${niceSub(j.suburb_id)}` }));
+    for (const j of list.slice(0, hol ? 1 : 2)) cell.append(el("div", { style: `background:${j.cancelled_at ? "#ADB5BD" : clientColour(j.client)};text-decoration:${j.cancelled_at ? "line-through" : "none"};color:#fff;font-size:10px;line-height:1.2;border-radius:4px;padding:1px 3px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`, textContent: `${riderName(j.rider_id)} ${niceSub(j.suburb_id)}` }));
     if (list.length > (hol ? 1 : 2)) cell.append(el("div", { style: "font-size:10px;color:var(--muted);margin-top:1px", textContent: `+${list.length - (hol ? 1 : 2)} more` }));
     grid.append(cell);
   }
@@ -1631,8 +1762,11 @@ function csvDownload(name, rows) {
 }
 async function adminReports() {
   const { data: rep, error } = await sb.from("shift_report").select("*").order("work_date", { ascending: false }).order("started_at", { ascending: false }).limit(200);
-  const head = ["Date", "Rider", "Suburb", "Client", "Clocked on", "Arrived", "Travel (min)", "Delivering (h)", "Total (h)", "Assigned", "Loaded", "Left", "Delivered", "Streets", "Verified", "One side only", "No Junk Mail", "Km"];
-  const rowsOf = r => [r.work_date.split("-").reverse().join("/"), (r.rider || "").split(" ")[0], r.suburb_id, r.client, tm(r.started_at), r.delivering_at ? tm(r.delivering_at) : "", r.travel_minutes ?? "", r.delivering_hours ?? "", r.hours_worked, r.assigned ?? r.stock_loaded, r.stock_loaded, r.stock_left ?? "", r.delivered ?? "", r.streets_done, r.streets_verified, r.one_side_only ?? 0, r.no_junk_mail, r.km_ridden];
+  const pz = await fetchAll(() => sb.from("shift_pauses").select("shift_id,started_at,ended_at").in("shift_id", (rep || []).map(r => r.shift_id))).catch(() => []);
+  const pauseBy = {}; for (const x of pz) { const o = pauseBy[x.shift_id] || (pauseBy[x.shift_id] = { n: 0, min: 0 }); o.n++; o.min += ((x.ended_at ? Date.parse(x.ended_at) : Date.now()) - Date.parse(x.started_at)) / 60000; }
+  const iph = r => r.ended_at && r.delivering_hours > 0 && r.delivered != null ? Math.round(r.delivered / r.delivering_hours) : "";
+  const head = ["Date", "Rider", "Suburb", "Client", "Clocked on", "Arrived", "Travel (min)", "Delivering (h)", "Total (h)", "Items/h", "Pauses", "Paused (min)", "Assigned", "Loaded", "Left", "Delivered", "Streets", "Verified", "One side only", "No Junk Mail", "Km"];
+  const rowsOf = r => [r.work_date.split("-").reverse().join("/"), (r.rider || "").split(" ")[0], r.suburb_id, r.client, tm(r.started_at), r.delivering_at ? tm(r.delivering_at) : "", r.travel_minutes ?? "", r.delivering_hours ?? "", r.hours_worked, iph(r), (pauseBy[r.shift_id] || {}).n || 0, Math.round((pauseBy[r.shift_id] || {}).min || 0), r.assigned ?? r.stock_loaded, r.stock_loaded, r.stock_left ?? "", r.delivered ?? "", r.streets_done, r.streets_verified, r.one_side_only ?? 0, r.no_junk_mail, r.km_ridden];
   const tb = el("tbody");
   for (const r of rep || []) tb.append(el("tr", {}, ...rowsOf(r).map((v, i) => el("td", { textContent: v ?? "", className: i >= 4 ? "n" : "" }))));
   const b1 = el("div", { className: "box2" }, el("h3", { textContent: "Shifts" }),
@@ -1640,6 +1774,25 @@ async function adminReports() {
     el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", { textContent: h, className: i >= 4 ? "n" : "" })))), tb)),
     el("button", { className: "plain", style: "margin-top:10px", textContent: "Download CSV", onclick: () => csvDownload("fdld-shifts.csv", [head, ...(rep || []).map(rowsOf)]) }));
   if (error) b1.append(el("p", { className: "err", textContent: error.message }));
+  // speed: items per hour by rider and by suburb
+  const speedBox = el("div", { className: "box2" }, el("h3", { textContent: "Speed (items per hour delivering)" }));
+  const days = el("select", { style: "min-height:40px;margin-bottom:8px" }, ...[["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["9999", "All time"]].map(([v, t]) => el("option", { value: v, textContent: t, selected: v === (A.speedDays || "30") })));
+  const speedOut = el("div");
+  const paintSpeed = () => {
+    A.speedDays = days.value; const from = addDays(melbToday(), -Number(days.value));
+    const done = (rep || []).filter(r => r.ended_at && r.work_date >= from && r.delivering_hours > 0 && r.delivered != null);
+    const group = key => { const g = {}; for (const r of done) for (const k of key(r)) { const o = g[k] || (g[k] = { d: 0, h: 0, n: 0 }); o.d += r.delivered; o.h += +r.delivering_hours; o.n++; } return Object.entries(g).map(([k, o]) => [k, o]).sort((a, b) => b[1].d / b[1].h - a[1].d / a[1].h); };
+    const tbl = (title, rows) => el("div", {}, el("h4", { style: "margin:10px 0 4px", textContent: title }), el("div", { className: "scroll" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...["", "Items/h", "Delivered", "Hours", "Shifts"].map((h, i) => el("th", { className: i ? "n" : "", textContent: h })))),
+      el("tbody", {}, ...rows.map(([k, o]) => el("tr", {}, el("td", { textContent: k }), el("td", { className: "n", style: "font-weight:800", textContent: fmt(Math.round(o.d / o.h)) }), el("td", { className: "n", textContent: fmt(o.d) }), el("td", { className: "n", textContent: o.h.toFixed(1) }), el("td", { className: "n", textContent: o.n })))))));
+    const all = done.reduce((a, r) => ({ d: a.d + r.delivered, h: a.h + +r.delivering_hours }), { d: 0, h: 0 });
+    speedOut.replaceChildren(
+      el("p", { style: "font-size:18px", textContent: all.h ? `Team average: ${fmt(Math.round(all.d / all.h))} items per hour over ${done.length} finished shifts` : "No finished shifts in this period yet." }),
+      done.length ? tbl("By rider", group(r => [(r.rider || "").split(" ")[0]])) : "",
+      done.length ? tbl("By suburb", group(r => [niceSub(r.suburb_id.split(",")[0].trim())])) : "",
+      el("p", { className: "note", textContent: "Only finished shifts count. Hours are delivering time (from arriving in the area, minus pauses), not travel." }));
+  };
+  days.onchange = paintSpeed; speedBox.append(days, speedOut); paintSpeed();
 
   let sub = A.suburb || "";
   const b2 = el("div", { className: "box2" }, el("h3", { textContent: "No Junk Mail by suburb and street" }));
@@ -1661,7 +1814,7 @@ async function adminReports() {
       el("button", { className: "plain", style: "margin-top:10px", textContent: "Download CSV", onclick: () => csvDownload(`fdld-${id.toLowerCase()}-streets.csv`, [["Street", "No Junk Mail", "Last delivered"], ...rows.map(r => [r.name, r.no_junk_mail, r.last_done || ""])]) }));
   };
   const selBox = suburbSelect(sub, showSub); b2.append(selBox, out); showSub(sub);
-  $("panel").append(b1, b2);
+  $("panel").append(speedBox, b1, b2);
 }
 
 async function showStreetOnMap(id, key) {
@@ -1670,9 +1823,29 @@ async function showStreetOnMap(id, key) {
   const st = A.streets.find(x => x.key === key);
   if (st) { map.fitBounds(L.polyline(st.lines).getBounds(), { padding: [40, 40], maxZoom: 18 }); adminStreet(st); }
 }
+function weeklyBox() {
+  const box = el("div", { className: "box2" }, el("h3", { textContent: "Weekly summary email" }),
+    el("p", { className: "note", textContent: "Every Monday morning: last week's delivered, jobs, items per hour, by client, rider and suburb. Admins also get it as a phone notification." }));
+  const inp = el("input", { placeholder: "e.g. daniel@email.com, ray@email.com", autocomplete: "off" });
+  const out = el("div", { className: "note", style: "margin-top:8px" });
+  sb.from("app_settings").select("value").eq("key", "weekly_emails").maybeSingle().then(({ data }) => { if (data && Array.isArray(data.value)) inp.value = data.value.join(", "); });
+  box.append(el("label", { textContent: "Send to (separate with commas)" }), inp,
+    el("div", { className: "duo" },
+      el("button", { className: "go", style: "margin:0", textContent: "Save emails", onclick: async () => {
+        const list = inp.value.split(/[,\s]+/).map(x => x.trim()).filter(Boolean);
+        const bad = list.filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+        if (bad.length) { out.textContent = "Check: " + bad.join(", "); return; }
+        const { error } = await sb.from("app_settings").upsert({ key: "weekly_emails", value: list });
+        out.textContent = error ? error.message : "Saved."; } }),
+      el("button", { className: "plain", textContent: "Send one now", onclick: async () => {
+        out.textContent = "Sending...";
+        const { data, error } = await sb.rpc("send_weekly_summary");
+        out.textContent = error ? (/function|schema cache/i.test(error.message) ? "Run update 012 in Supabase first." : error.message) : data; } })), out);
+  return box;
+}
 async function adminTeam() {
   await adminLists();
-  $("panel").append(notifBox());
+  $("panel").append(notifBox(), weeklyBox());
   const box = el("div", { className: "box2" }, el("h3", { textContent: "Team" }),
     el("label", { style: "display:flex;gap:10px;align-items:center;font-size:16px;color:var(--ink);margin:4px 0 12px" },
       (() => { const c = el("input", { type: "checkbox", style: "width:24px;min-height:24px" }); sb.from("app_settings").select("value").eq("key", "team_board").maybeSingle().then(({ data }) => { c.checked = !!(data && data.value === true); });
