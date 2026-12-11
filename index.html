@@ -86,6 +86,36 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .mini{min-height:36px;font-size:14px;padding:0 10px}
 .danger{background:#FDECEC;color:#B42318}
 .njmPin{background:var(--red);border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.3)}
+#proposal{position:fixed;inset:0;z-index:5000;background:#EEF1F4;overflow:auto;-webkit-overflow-scrolling:touch}
+.pPage{max-width:760px;margin:0 auto;background:#fff;min-height:100%;padding:22px 18px 28px}
+.pHead{display:flex;gap:16px;align-items:center;padding-bottom:16px;border-bottom:3px solid var(--orange)}
+.pKick{font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--orange)}
+.pHead h1{margin:2px 0;font-size:26px;line-height:1.1;color:var(--navy)}
+.pDate{font-size:13px;color:var(--muted)}
+.pPage h2{margin:26px 0 8px;font-size:19px;color:var(--navy)}
+.pLead{margin:0 0 10px;font-size:16px}
+.pTiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:16px}
+.pTile{background:var(--navy);color:#fff;border-radius:14px;padding:12px 8px;text-align:center}
+.pTile b{display:block;font-size:26px;font-variant-numeric:tabular-nums;line-height:1.1}
+.pTile span{font-size:12px;opacity:.85}
+.pTable{width:100%;border-collapse:collapse;font-size:15px}
+.pTable th{text-align:left;font-size:12px;color:var(--muted);padding:6px 4px;border-bottom:2px solid var(--line)}
+.pTable td{padding:8px 4px;border-bottom:1px solid var(--line)}
+.pTable .n{text-align:right;font-variant-numeric:tabular-nums}
+.pTiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:stretch}
+.pTier{position:relative;border:2px solid var(--line);border-radius:16px;padding:16px 14px}
+.pTier.rec{border-color:var(--orange);background:#FFF6F0}
+.pTag{position:absolute;top:-11px;left:12px;background:var(--orange);color:#fff;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;padding:3px 9px;border-radius:20px}
+.pTierT{font-weight:800;color:var(--navy);font-size:16px}
+.pTierN{font-size:32px;font-weight:800;color:var(--navy);font-variant-numeric:tabular-nums;line-height:1.15}
+.pTierS{font-size:13px;color:var(--muted)}
+.pTier p{margin:8px 0 0;font-size:14px}
+.pTierO{margin-top:10px;font-weight:800;color:#B4480F;font-size:15px}
+.pList{margin:0;padding-left:20px;font-size:15px}
+.pList li{margin:6px 0}
+.pFoot{margin-top:22px;font-size:12px;color:var(--muted)}
+.pBtns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:16px}
+@media print{body>*:not(#proposal){display:none !important}#proposal{position:static;background:#fff;overflow:visible}.pBtns{display:none}.pPage{padding:0;max-width:none}.pTile,.pTier.rec,.pTag{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 .subLbl{background:#fff;color:var(--navy);font-size:12px;font-weight:800;padding:2px 7px;border-radius:8px;border:2px solid var(--navy);white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3)}
 .subLbl:before{display:none}
 .rider{background:var(--navy);color:#fff;font-size:12px;font-weight:700;padding:2px 6px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3)}
@@ -132,7 +162,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
     </div>
     <div class="bar" id="barWrap"><div id="barFill"></div></div>
     <div class="tabs" id="tabs" hidden>
-      <button data-tab="live" class="on">Live</button><button data-tab="map">Map</button><button data-tab="jobs">Jobs</button><button data-tab="clients">Clients</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button><button data-tab="chat">Chat</button>
+      <button data-tab="live" class="on">Live</button><button data-tab="map">Map</button><button data-tab="jobs">Jobs</button><button data-tab="clients">Clients</button><button data-tab="plan">Plan</button><button data-tab="reports">Reports</button><button data-tab="team">Team</button><button data-tab="chat">Chat</button>
     </div>
   </header>
   <div id="map"></div>
@@ -1100,7 +1130,7 @@ function adminTab(t, arg) {
   if (t === "live") { $("panel").hidden = true; adminLive(); A.liveTimer = setInterval(() => { if (A.tab === "live") adminLive(true); }, 15000); return; }
   if (t === "map") { $("panel").hidden = true; extraLayer.clearLayers(); if (A.suburb) reopenMap(); adminMap(); return; }
   $("panel").hidden = false; $("panel").replaceChildren();
-  ({ jobs: adminJobs, clients: adminClients, reports: adminReports, team: adminTeam, chat: () => chatView() })[t](arg);
+  ({ jobs: adminJobs, clients: adminClients, plan: adminPlan, reports: adminReports, team: adminTeam, chat: () => chatView() })[t](arg);
 }
 
 function suburbSelect(value, onChange) {
@@ -1959,6 +1989,143 @@ async function adminReports() {
   };
   const selBox = suburbSelect(sub, showSub); b2.append(selBox, out); showSub(sub);
   $("panel").append(speedBox, b1, b2);
+}
+
+/* ================= ADMIN: Plan tab. A private campaign plan to show a new customer. =================
+   The form stays on this phone only (never saved as a real client). The customer view shows results, not the inputs. */
+const PLAN_KEY = "fdld.plan";
+const round50 = n => Math.max(50, Math.round(n / 50) * 50);
+async function planData(force) {
+  if (!force && A.planData && Date.now() - A.planData.t < 300000) return A.planData;
+  const ids = A.suburbs.map(x => x.id), subs = {};
+  if (!ids.length) return A.planData = { t: Date.now(), subs, mPerBox: 10, real: false, runs: 0 };
+  const [streets, comps, rep] = await Promise.all([
+    fetchAll(() => sb.from("streets").select("suburb_id,key,len_m").in("suburb_id", ids).order("suburb_id").order("key")),
+    fetchAll(() => sb.from("street_completions").select("shift_id,suburb_id,street_key,sides,verified,approved_by,completed_at").in("suburb_id", ids).order("completed_at")).catch(() => []),
+    fetchAll(() => sb.from("shift_report").select("shift_id,delivered,ended_at").order("work_date").order("shift_id")).catch(() => [])]);
+  const len = {};
+  for (const s of streets) { len[s.suburb_id + "|" + s.key] = +s.len_m; const o = subs[s.suburb_id] || (subs[s.suburb_id] = { streets: 0, m: 0, done: 0, mDone: 0, ver: 0, last: "" }); o.streets++; o.m += +s.len_m; }
+  const best = {}, mByShift = {};
+  for (const c of comps) {
+    const k = c.suburb_id + "|" + c.street_key, f = c.sides === "one" ? .5 : 1;
+    mByShift[c.shift_id] = (mByShift[c.shift_id] || 0) + (len[k] || 0) * f;
+    const b = best[k] || (best[k] = { f: 0, ok: false }); b.f = Math.max(b.f, f); b.ok = b.ok || !!(c.verified || c.approved_by);
+    const o = subs[c.suburb_id]; if (o && c.completed_at > o.last) o.last = c.completed_at;
+  }
+  for (const k in best) { const o = subs[k.slice(0, k.indexOf("|"))]; if (!o) continue; o.mDone += (len[k] || 0) * best[k].f; if (best[k].f === 1) o.done++; if (best[k].ok) o.ver++; }
+  for (const id in subs) subs[id].pct = subs[id].m ? Math.round(subs[id].mDone / subs[id].m * 100) : 0;
+  /* real pace from finished runs: metres of street per item delivered */
+  let items = 0, metres = 0, runs = 0;
+  for (const r of rep) { const m = mByShift[r.shift_id]; if (r.ended_at && r.delivered > 0 && m > 500) { items += +r.delivered; metres += m; runs++; } }
+  let mPerBox = 10, real = false;
+  if (runs >= 3) { const v = metres / items; if (v >= 4 && v <= 30) { mPerBox = v; real = true; } }
+  return A.planData = { t: Date.now(), subs, mPerBox, real, runs };
+}
+const planHomes = (D, id) => D.subs[id] ? round50(D.subs[id].m / D.mPerBox) : 0;
+function streetSvg(streets, colour) {
+  let a = 90, b = 180, c = -90, d = -180;
+  for (const s of streets) for (const l of s.lines) for (const q of l) { if (q[0] < a) a = q[0]; if (q[0] > c) c = q[0]; if (q[1] < b) b = q[1]; if (q[1] > d) d = q[1]; }
+  if (c < a) return el("div");
+  const kx = Math.cos((a + c) / 2 * Math.PI / 180), w = (d - b) * kx || 1e-6, h = (c - a) || 1e-6, W = 640, H = Math.max(240, Math.min(560, Math.round(W * h / w))), sc = Math.min((W - 16) / w, (H - 16) / h);
+  const ox = (W - w * sc) / 2, oy = (H - h * sc) / 2, parts = [];
+  for (const s of streets) { const col = colour(s); for (const l of s.lines) parts.push(`<polyline fill="none" stroke="${col}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="${l.map(q => (ox + (q[1] - b) * kx * sc).toFixed(1) + "," + (oy + (c - q[0]) * sc).toFixed(1)).join(" ")}"/>`); }
+  const box = el("div", { style: "background:#F6F8FA;border-radius:14px;overflow:hidden" });
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="display:block;width:100%;height:auto" role="img" aria-label="Street map of a finished delivery run">${parts.join("")}</svg>`;
+  return box;
+}
+async function adminPlan() {
+  const P = $("panel"); P.replaceChildren(el("p", { className: "note", textContent: "Loading..." }));
+  let D; try { D = await planData(); } catch (e) { P.replaceChildren(el("p", { className: "err", textContent: e.message })); return; }
+  if (A.tab !== "plan") return;
+  const st = Object.assign({ client: "", material: "magnets", stock: "", subs: {}, proof: null }, store.get(PLAN_KEY, {}));
+  for (const id of Object.keys(st.subs)) if (!D.subs[id]) delete st.subs[id];
+  const proofs = A.suburbs.filter(x => D.subs[x.id] && D.subs[x.id].pct > 0 && D.subs[x.id].streets >= 10).sort((x, y) => D.subs[y.id].pct - D.subs[x.id].pct);
+  if (st.proof === null || (st.proof && !proofs.find(x => x.id === st.proof))) st.proof = proofs[0] && D.subs[proofs[0].id].pct >= 50 ? proofs[0].id : "";
+  const save = () => store.set(PLAN_KEY, st);
+  const name = el("input", { placeholder: "e.g. Glen Iris Plumbing", value: st.client, autocomplete: "off" }); name.oninput = () => { st.client = name.value; save(); };
+  const mat = el("select"); for (const m of ["magnets", "flyers", "brochures", "items"]) mat.append(el("option", { value: m, textContent: m[0].toUpperCase() + m.slice(1), selected: m === st.material })); mat.onchange = () => { st.material = mat.value; save(); };
+  const stock = el("input", { type: "number", inputMode: "numeric", min: 0, placeholder: "Leave blank if they have none yet", value: st.stock }); stock.oninput = () => { st.stock = stock.value; save(); };
+  const chips = el("div", { style: "display:flex;flex-wrap:wrap;gap:8px" }), rows = el("div"), err = el("div", { className: "err" });
+  const paint = () => {
+    chips.replaceChildren(...A.suburbs.filter(x => D.subs[x.id]).map(x => el("button", { className: x.id in st.subs ? "go mini" : "plain mini", style: "width:auto;margin:0", textContent: x.name, onclick: () => { if (x.id in st.subs) delete st.subs[x.id]; else st.subs[x.id] = null; save(); paint(); } })));
+    if (!chips.children.length) chips.append(el("span", { className: "note", textContent: "No suburbs loaded yet. Add one below." }));
+    rows.replaceChildren(...Object.keys(st.subs).map(id => {
+      const inp = el("input", { type: "number", inputMode: "numeric", min: 0, value: st.subs[id] ?? planHomes(D, id), style: "min-height:40px;width:120px;flex:none" });
+      inp.oninput = () => { const v = parseInt(inp.value, 10); st.subs[id] = isNaN(v) ? null : v; save(); };
+      return el("div", { className: "row", style: "gap:10px;padding:6px 0;border-bottom:1px solid var(--line)" }, el("div", { className: "grow" }, el("b", { textContent: (A.suburbs.find(x => x.id === id) || {}).name || niceSub(id) }), el("div", { className: "note", textContent: `${fmt(D.subs[id].streets)} streets · ${(D.subs[id].m / 1000).toFixed(1)} km · our estimate ${fmt(planHomes(D, id))}` })), inp);
+    }));
+    if (Object.keys(st.subs).length) rows.prepend(el("label", { textContent: "Letterboxes per suburb (change a number if you know better)" }));
+  };
+  paint();
+  const add = el("input", { placeholder: "Add a suburb, e.g. Camberwell", autocomplete: "off" });
+  const addBtn = el("button", { className: "plain", style: "flex:none", textContent: "Load", onclick: async () => {
+    const v = add.value.trim(); if (!v) return; addBtn.disabled = true;
+    let id = (A.suburbs.find(x => x.id === v.toUpperCase()) || {}).id || await importSuburb(v, true);
+    addBtn.disabled = false; if (!id) { err.textContent = `Could not find "${v}". Check the spelling.`; return; }
+    st.subs[id] = null; save(); await planData(true); if (A.tab === "plan") adminPlan();
+  } });
+  const proofSel = el("select"); proofSel.append(el("option", { value: "", textContent: proofs.length ? "Don't show a proof map" : "No delivered suburb to show yet" }));
+  for (const x of proofs) proofSel.append(el("option", { value: x.id, textContent: `${x.name} (${D.subs[x.id].pct}% delivered)`, selected: x.id === st.proof }));
+  proofSel.onchange = () => { st.proof = proofSel.value; save(); };
+  P.replaceChildren(el("div", { className: "box2" },
+    el("h3", { textContent: "Private Campaign Plan" }),
+    el("p", { className: "note", textContent: "Fill this in before you show the customer. Nothing here is saved as a real client, and none of it shows on their page. Only the results do." }),
+    el("label", { textContent: "Customer or business name" }), name,
+    el("label", { textContent: "What they are sending" }), mat,
+    el("label", { textContent: "Stock they already have" }), stock,
+    el("label", { textContent: "Suburbs they want (tap to pick)" }), chips,
+    el("div", { className: "row", style: "gap:8px;margin-top:8px" }, add, addBtn), rows,
+    el("label", { textContent: "Proof: one of your real delivered suburbs" }), proofSel, err,
+    el("button", { className: "go", textContent: "Show the customer's plan", onclick: () => {
+      if (!st.client.trim()) { err.textContent = "Add the customer's name."; return; }
+      if (!Object.keys(st.subs).length) { err.textContent = "Pick at least one suburb."; return; }
+      err.textContent = ""; showPlan(st, D);
+    } }),
+    el("p", { className: "note", style: "margin-top:10px", textContent: D.real ? `Letterbox estimates use your real pace from ${D.runs} finished runs: one letterbox every ${D.mPerBox.toFixed(1)} m of street.` : "Letterbox estimates use one letterbox per 10 m of street until you have 3 finished runs with delivered counts. Then they switch to your real pace." })));
+}
+async function showPlan(st, D) {
+  const ids = Object.keys(st.subs), mat = st.material;
+  const subs = ids.map(id => ({ id, name: (A.suburbs.find(x => x.id === id) || {}).name || niceSub(id), streets: D.subs[id].streets, km: D.subs[id].m / 1000, homes: st.subs[id] ?? planHomes(D, id) }));
+  const T = subs.reduce((a, s) => ({ streets: a.streets + s.streets, km: a.km + s.km, homes: a.homes + s.homes }), { streets: 0, km: 0, homes: 0 });
+  const stock = parseInt(st.stock, 10) || 0, up = n => Math.ceil(n / 500) * 500;
+  const big = (n, l) => el("div", { className: "pTile" }, el("b", { textContent: n }), el("span", { textContent: l }));
+  const tier = (drops, title, line, rec) => { const need = T.homes * drops, more = Math.max(0, need - stock);
+    return el("div", { className: "pTier" + (rec ? " rec" : "") }, rec ? el("div", { className: "pTag", textContent: "We recommend" }) : "",
+      el("div", { className: "pTierT", textContent: title }), el("div", { className: "pTierN", textContent: fmt(need) }), el("div", { className: "pTierS", textContent: `${mat} · ${drops} drop${drops > 1 ? "s" : ""} to every letterbox` }),
+      el("p", { textContent: line }), stock ? el("div", { className: "pTierO", textContent: more ? `Order ${fmt(up(more))} more` : "Covered by your stock" }) : ""); };
+  const tb = el("tbody"); for (const s of subs) tb.append(el("tr", {}, el("td", { textContent: s.name }), el("td", { className: "n", textContent: fmt(s.streets) }), el("td", { className: "n", textContent: s.km.toFixed(1) + " km" }), el("td", { className: "n", style: "font-weight:800", textContent: fmt(s.homes) })));
+  if (subs.length > 1) tb.append(el("tr", { style: "font-weight:800" }, el("td", { textContent: "Total" }), el("td", { className: "n", textContent: fmt(T.streets) }), el("td", { className: "n", textContent: T.km.toFixed(1) + " km" }), el("td", { className: "n", textContent: fmt(T.homes) })));
+  const page = el("div", { className: "pPage" },
+    el("div", { className: "pHead" }, el("div", { className: "logo", role: "img", ariaLabel: "Fast Direct Letterbox Drops", style: "width:150px;flex:none" }),
+      el("div", {}, el("div", { className: "pKick", textContent: "Private Campaign Plan" }), el("h1", { textContent: st.client.trim() }), el("div", { className: "pDate", textContent: "Prepared " + new Date().toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" }) }))),
+    el("div", { className: "pTiles" }, big(String(subs.length), subs.length > 1 ? "suburbs" : "suburb"), big(fmt(T.streets), "streets"), big(fmt(T.homes), "letterboxes (estimate)")),
+    el("h2", { textContent: "Your area, street by street" }),
+    el("table", { className: "pTable" }, el("thead", {}, el("tr", {}, ...["Suburb", "Streets", "Street length", "Letterboxes"].map((h, i) => el("th", { className: i ? "n" : "", textContent: h })))), tb),
+    el("h2", { textContent: `How many ${mat} you need` }),
+    stock ? el("p", { className: "pLead", textContent: `You have ${fmt(stock)} now. That is ${T.homes ? (stock / T.homes).toFixed(1) : "0"} full drops across this area.` }) : "",
+    el("div", { className: "pTiers" },
+      tier(1, "Get seen", "One drop to every letterbox. A good first test of the area."),
+      tier(3, "Get remembered", "Three drops to the same homes. People act on the name they have seen before.", true),
+      tier(6, "Own the suburb", "Six drops across the year. Your name is the one on the fridge when they need you.")));
+  if (st.proof && D.subs[st.proof]) {
+    const slot = el("div", { className: "note", textContent: "Loading map..." }), p = D.subs[st.proof], nm = (A.suburbs.find(x => x.id === st.proof) || {}).name || niceSub(st.proof);
+    page.append(el("h2", { textContent: "Proof, not promises" }),
+      el("p", { className: "pLead", textContent: `A real Fast Direct run in ${nm}. Green streets are delivered: ${fmt(p.done)} of ${fmt(p.streets)} streets so far, ${fmt(p.ver)} confirmed by GPS. You get this map for your own campaign.` }), slot,
+      el("div", { className: "legend", style: "margin-top:8px" }, el("span", {}, el("i", { className: "dot", style: "background:#2FA66A" }), "Delivered"), el("span", {}, el("i", { className: "dot", style: "background:#E5484D" }), "Still to deliver")));
+    (async () => { try {
+      const [pack, comps] = await Promise.all([loadStreets(st.proof), fetchAll(() => sb.from("street_completions").select("street_key,sides").eq("suburb_id", st.proof).order("completed_at"))]);
+      const done = {}; for (const c of comps) done[c.street_key] = Math.max(done[c.street_key] || 0, c.sides === "one" ? 1 : 2);
+      slot.replaceWith(streetSvg(pack.streets, s => done[s.key] === 2 ? "#2FA66A" : done[s.key] === 1 ? "#8FD19E" : "#E5484D"));
+    } catch (e) { slot.textContent = "Map could not load."; } })();
+  }
+  page.append(el("h2", { textContent: "With every drop" }),
+    el("ul", { className: "pList" }, ...["Your run carries your material only. Never bundled with another business.", "A street by street map of where it went, backed by GPS.", "Your stock counted in and counted down, so you know what is left and when to reorder."].map(t => el("li", { textContent: t }))),
+    el("p", { className: "pFoot", textContent: `Letterbox numbers are estimates from ${D.real ? "our real delivery runs" : "street length"}. We confirm exact numbers after your first drop. Fast Direct Letterbox Drops · 0468 073 006` }),
+    el("div", { className: "pBtns" },
+      el("button", { className: "plain", textContent: "Back to edit", onclick: () => wrap.remove() }),
+      el("button", { className: "go", style: "margin:0", textContent: "Save or print", onclick: () => window.print() })));
+  const old = $("proposal"); if (old) old.remove();
+  const wrap = el("div", { id: "proposal" }, page); document.body.append(wrap); wrap.scrollTop = 0;
 }
 
 async function showStreetOnMap(id, key) {
