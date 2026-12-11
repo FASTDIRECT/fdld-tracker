@@ -86,6 +86,8 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .mini{min-height:36px;font-size:14px;padding:0 10px}
 .danger{background:#FDECEC;color:#B42318}
 .njmPin{background:var(--red);border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.3)}
+.subLbl{background:#fff;color:var(--navy);font-size:12px;font-weight:800;padding:2px 7px;border-radius:8px;border:2px solid var(--navy);white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.subLbl:before{display:none}
 .rider{background:var(--navy);color:#fff;font-size:12px;font-weight:700;padding:2px 6px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3)}
 </style>
 </head>
@@ -262,16 +264,22 @@ function initMap() {
   map.setView([-37.86, 144.89], 14);
   streetLayer = L.layerGroup().addTo(map); pinLayer = L.layerGroup().addTo(map); extraLayer = L.layerGroup().addTo(map);
 }
+let labelLayer = null, bigRenderer = null;
+function clearLabels() { if (labelLayer) labelLayer.clearLayers(); }
 function drawOutline(outline) {
+  clearLabels();
   if (outlineLayer) map.removeLayer(outlineLayer);
   outlineLayer = L.polyline(outline || [], { color: "#0B2545", weight: 2, dashArray: "6 6", opacity: .7, interactive: false }).addTo(map);
   const b = outlineLayer.getBounds(); if (b.isValid()) map.fitBounds(b, { padding: [16, 16] });
 }
-function drawStreets(streets, colour, onTap, keyFn = s => s.key) {
+function drawStreets(streets, colour, onTap, keyFn = s => s.key, big) {
   streetLayer.clearLayers(); const refs = {};
+  /* thousands of streets: draw on one canvas in its own pane under the normal layers, so pins and single suburb streets stay tappable */
+  if (big && !bigRenderer) { map.createPane("bigStreets").style.zIndex = 390; bigRenderer = L.canvas({ pane: "bigStreets", padding: 0.3, tolerance: 8 }); }
+  const extra = big ? { renderer: bigRenderer, pane: "bigStreets" } : {};
   for (const s of streets) {
-    const vis = L.polyline(s.lines, { color: colour(s), weight: 6, opacity: .95, lineCap: "round", interactive: false });
-    const hit = L.polyline(s.lines, { color: "#000", weight: 26, opacity: 0 }); hit.on("click", () => onTap(s));
+    const vis = L.polyline(s.lines, { color: colour(s), weight: big ? 4 : 6, opacity: .95, lineCap: "round", interactive: false, ...extra });
+    const hit = L.polyline(s.lines, { color: "#000", weight: big ? 14 : 26, opacity: 0, ...extra }); hit.on("click", () => onTap(s));
     streetLayer.addLayer(vis); streetLayer.addLayer(hit); refs[keyFn(s)] = vis;
   }
   return refs;
@@ -308,7 +316,7 @@ function njmMove(p, cm) {
     const ll = mk.getLatLng(); map.removeLayer(mk);
     if (!save) { cm.setStyle({ opacity: 1, fillOpacity: 1 }); return; }
     const near = A.streets && A.streets.length ? nearestStreet(A.streets, [ll.lat, ll.lng]) : null;
-    const upd = { lat: ll.lat, lon: ll.lng }; if (near && near.dist < 80) upd.street_key = near.street.key;
+    const upd = { lat: ll.lat, lon: ll.lng }; if (near && near.dist < 80) { upd.street_key = near.street.key; if (near.street.suburb_id) upd.suburb_id = near.street.suburb_id; }
     const { error } = await sb.from("no_junk_mail").update(upd).eq("id", p.id);
     if (error) { toast(error.message); cm.setStyle({ opacity: 1, fillOpacity: 1 }); return; }
     Object.assign(p, upd); restyleAdmin(); toast("Pin moved");
@@ -403,11 +411,21 @@ function bbox(lines) { let a = 90, b = 180, c = -90, d = -180; for (const l of l
 async function riderBoot() {
   R.tab = R.tab || "today"; riderTabs(); $("gps").hidden = false; startGps();
   const today = melbToday();
+  sb.from("app_settings").select("value").eq("key", "njm_button").maybeSingle().then(({ data, error }) => { if (error) return; const on = !!(data && data.value === true); store.set("fdld.njm", on); if (on !== R.njmOn) { R.njmOn = on; if (job && R.ready && R.tab === "today") renderRider(); } });
+  R.njmOn = store.get("fdld.njm", false);
+  /* A shift still open from an earlier day: the rider must be able to close it, or it runs forever and blocks today's job. */
+  let carry = null;
+  const { data: openRows } = await sb.from("shifts").select("*, jobs(*)").eq("rider_id", me.id).is("ended_at", null).order("started_at");
+  const os = (openRows || [])[0], oj = os && one(os.jobs);
+  if (oj && oj.work_date !== today) {
+    if (Date.now() - Date.parse(os.started_at) > STALE_HOURS * 3600e3) { staleShiftScreen(os, oj); return; }
+    carry = { ...oj, shifts: [os] };   /* a real late shift that ran past midnight: keep it on screen */
+  }
   let jobs = store.get("fdld.jobs", null);
   const { data, error } = await sb.from("jobs").select("*, shifts(*)").eq("rider_id", me.id).eq("work_date", today).order("created_at");
   if (!error) { jobs = data; store.set("fdld.jobs", data); }
   jobs = (jobs || []).filter(j => j.work_date === today && !j.cancelled_at);
-  const pick = jobs.find(j => { const s = one(j.shifts); return !s || !s.ended_at; }) || jobs.at(-1);
+  const pick = carry || jobs.find(j => { const s = one(j.shifts); return !s || !s.ended_at; }) || jobs.at(-1);
   if (!pick) {
     $("tTitle").textContent = `Hi ${me.full_name || ""}`; $("tSub").textContent = "No job assigned for today";
     $("tBig").textContent = ""; $("tSmall").textContent = ""; $("barWrap").hidden = true;
@@ -426,7 +444,7 @@ async function riderBoot() {
   R.subName = R.subs.map(niceSub).join(" + ");
   drawOutline(outlines);
   await refreshRiderData();
-  renderRider();
+  renderRider(); R.ready = true;
   fitJobArea();
   $("mapBtns").hidden = false;
   $("btnArea").onclick = () => fitJobArea();
@@ -436,6 +454,34 @@ async function riderBoot() {
   clearInterval(flushTimer); flushTimer = setInterval(() => { flushAll(); if (Date.now() - (R.riddenT || 0) > 120000) { R.riddenT = Date.now(); loadRidden(); } }, 15000); flushAll();
 }
 const one = x => Array.isArray(x) ? x[0] || null : x || null;
+const STALE_HOURS = 16;
+const isStale = (sh, workDate) => !!sh && !sh.ended_at && workDate && workDate !== melbToday() && Date.now() - Date.parse(sh.started_at) > STALE_HOURS * 3600e3;
+function staleShiftScreen(sh, j) {
+  const loaded = sh.loaded_confirmed ?? j.stock_loaded, day = dayLabel(j.work_date);
+  job = null; shift = null; stopGps();
+  $("tTitle").textContent = `Hi ${me.full_name || ""}`; $("tSub").textContent = `Your shift from ${day} was never finished`;
+  $("tBig").textContent = ""; $("tSmall").textContent = ""; $("barWrap").hidden = true; $("mapBtns").hidden = true;
+  const ask = () => {
+    const inp = el("input", { type: "number", inputMode: "numeric", min: 0, max: loaded, placeholder: "e.g. 2500" }); const err = el("div", { className: "err" });
+    modal([el("h3", { textContent: `Finish ${day}` }),
+      el("p", { className: "note", textContent: `${j.client} in ${jobSubs(j).map(niceSub).join(" + ")}. You loaded ${fmt(loaded)}. Your hours stop at your last recorded movement that day, not now.` }),
+      el("label", { textContent: "How many did you deliver that day?" }), inp, err,
+      el("button", { className: "go", textContent: "Clock off that shift", onclick: async () => {
+        const del = parseInt(inp.value, 10);
+        if (isNaN(del) || del < 0 || del > loaded) { err.textContent = `Enter a number from 0 to ${loaded}`; return; }
+        try { shift = sh; await flushAll(true); shift = null; await rpc("end_shift", { p_shift: sh.id, p_stock_left: loaded - del }); closeModal(); toast(`${day} finished. You can start today's job now.`, null, 5000); riderBoot(); }
+        catch (e) { shift = null; err.textContent = isNetErr(e) ? "No signal. Move to better reception and try again." : e.message; }
+      } }),
+      el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
+  };
+  $("dock").hidden = false;
+  $("dock").replaceChildren(
+    el("p", { style: "margin:0 0 8px;font-weight:700", textContent: `You forgot to tap Finish day on ${day}.` }),
+    el("p", { className: "note", style: "margin:0 0 8px", textContent: "Finish that shift first. Then today's job will open." }),
+    el("button", { className: "start", textContent: `Finish ${day} now`, onclick: ask }));
+  if (me.role !== "rider") $("dock").append(el("button", { className: "close", textContent: "Back to control centre", onclick: () => location.reload() }));
+  sizeTop();
+}
 
 async function loadRidden() {
   if (!shift || shift.ended_at) return;
@@ -474,7 +520,7 @@ function restyleRider() {
   const pct = tot ? Math.round(dn / tot * 100) : 0;
   const myPins = R.pins.filter(p => shift && p.shift_id === shift.id).length;
   $("barFill").style.width = pct + "%";
-  $("tSub").textContent = `${nDone}/${R.streets.length} streets · ${pct}% · ${myPins} No Junk Mail today`;
+  $("tSub").textContent = `${nDone}/${R.streets.length} streets · ${pct}%` + (R.njmOn ? ` · ${myPins} No Junk Mail today` : "");
   tick();
 }
 function tick() {
@@ -499,7 +545,7 @@ function renderRider() {
     const paused = !!shift.paused_since;
     dock.replaceChildren(
       el("div", { id: "prompt", className: "promptBox", hidden: true }),
-      el("button", { className: "njm", textContent: "NO JUNK MAIL", disabled: paused, onclick: tapNoJunk }),
+      R.njmOn ? el("button", { className: "njm", textContent: "NO JUNK MAIL", disabled: paused, onclick: tapNoJunk }) : "",
       el("div", { className: "duo" },
         el("button", { className: "plain", textContent: paused ? "Resume" : "Pause", onclick: paused ? resumeWork : pauseWork }),
         el("button", { className: "plain", textContent: "Finish day", onclick: finishWork })));
@@ -525,7 +571,9 @@ function startWork(startSt) {
       const n = parseInt(inp.value, 10);
       if (isNaN(n) || n < 0 || n > 100000) { err.textContent = "Enter how many are on the bike."; return; }
       try { await rpc("start_shift", { p_job: job.id, p_device: navigator.userAgent.slice(0, 120), p_loaded: n, p_start_street: startSt ? startSt.key : null, p_start_suburb: startSt ? startSt.suburb_id : null }); await reloadShift(); closeModal(); keepAwake(); renderRider(); toast("Clocked on. Ride safe."); }
-      catch (e) { err.textContent = isNetErr(e) ? "No signal. Try again in a moment." : e.message; }
+      catch (e) {
+        if (/already/i.test(e.message || "")) { await reloadShift(); if (shift && !shift.ended_at) { closeModal(); keepAwake(); renderRider(); toast("The office already started this shift. You are clocked on."); return; } if (!shift) { closeModal(); riderBoot(); return; } }
+        err.textContent = isNetErr(e) ? "No signal. Try again in a moment." : e.message; }
     } }),
     el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
 }
@@ -558,7 +606,7 @@ function finishWorkCount() {
   const err = el("div", { className: "err" });
   const myPins = R.pins.filter(p => p.shift_id === shift.id).length;
   modal([el("h3", { textContent: "Finish your day" }),
-    el("p", { className: "note", textContent: `You loaded ${fmt(loaded)}. ${myPins} No Junk Mail recorded today.` }),
+    el("p", { className: "note", textContent: `You loaded ${fmt(loaded)}.` + (R.njmOn ? ` ${myPins} No Junk Mail recorded today.` : "") }),
     el("label", { textContent: "How many did you deliver today?" }), inp, err,
     el("button", { className: "go", textContent: "Clock off", onclick: async () => {
       const del = parseInt(inp.value, 10);
@@ -573,7 +621,7 @@ const bigBtn = (t, f, cls = "done") => el("button", { className: cls, style: "mi
 function tapStreet(s) {
   const k = sid(s), d = R.done[k], main = isMain(s);
   const njm = R.pins.filter(p => p.street_key === s.key && (p.suburb_id || job.suburb_id) === s.suburb_id).length;
-  const bits = [`${Math.round(s.len_m)} m`, `${njm} No Junk Mail`]; if (main) bits.push("Main road: do both sides"); if (R.subs.length > 1) bits.push(niceSub(s.suburb_id));
+  const bits = [`${Math.round(s.len_m)} m`]; if (R.njmOn || njm) bits.push(`${njm} No Junk Mail`); if (main) bits.push("Main road: do both sides"); if (R.subs.length > 1) bits.push(niceSub(s.suburb_id));
   const body = [el("div", { textContent: bits.join(" · ") })];
   if (!d && R.ridden && R.ridden[k]) body.push(el("div", { style: "margin-top:6px;font-weight:600;color:#364FC7", textContent: "Your GPS shows you rode this street. Tap below to tick it." }));
   if (d) body.push(el("div", { style: "margin-top:6px;font-weight:600;color:" + (doneOk(d) ? "#1B7A47" : "#9A5B00"),
@@ -1028,7 +1076,10 @@ function openFromHash() {
 window.addEventListener("hashchange", openFromHash);
 
 /* ================= ADMIN ================= */
-let A = { clients: [], suburb: null, streets: [], comps: [], pins: [], refs: {}, client: "", riders: [], suburbs: [] };
+let A = { clients: [], suburb: null, streets: [], comps: [], pins: [], refs: {}, client: "", riders: [], suburbs: [], idx: {}, stats: [] };
+const ALL_SUBS = "*ALL";
+const oneSub = () => A.suburb === ALL_SUBS ? null : A.suburb;
+const reopenMap = () => A.suburb === ALL_SUBS ? openAllSuburbs() : openSuburb(A.suburb);
 async function adminBoot() {
   $("tabs").hidden = false; $("barWrap").hidden = true; $("dock").hidden = true; $("gps").hidden = true;
   $("tTitle").textContent = `FDLD Control · ${me.full_name || ""}`; $("tSub").textContent = me.role === "owner" ? "Owner" : "Admin";
@@ -1045,9 +1096,9 @@ async function adminLists() {
 const clientNames = () => A.clients ? A.clients.filter(c => c.active).map(c => c.name) : CLIENTS;
 function adminTab(t, arg) {
   for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === t);
-  closeSheet(); A.tab = t; clearInterval(A.liveTimer); clearInterval(CH.timer); CH.timer = null; $("panel").style.paddingBottom = ""; $("dock").hidden = !(t === "map" || t === "live"); sizeTop();
+  closeSheet(); clearLabels(); A.tab = t; clearInterval(A.liveTimer); clearInterval(CH.timer); CH.timer = null; $("panel").style.paddingBottom = ""; $("dock").hidden = !(t === "map" || t === "live"); sizeTop();
   if (t === "live") { $("panel").hidden = true; adminLive(); A.liveTimer = setInterval(() => { if (A.tab === "live") adminLive(true); }, 15000); return; }
-  if (t === "map") { $("panel").hidden = true; extraLayer.clearLayers(); if (A.suburb) openSuburb(A.suburb); adminMap(); return; }
+  if (t === "map") { $("panel").hidden = true; extraLayer.clearLayers(); if (A.suburb) reopenMap(); adminMap(); return; }
   $("panel").hidden = false; $("panel").replaceChildren();
   ({ jobs: adminJobs, clients: adminClients, reports: adminReports, team: adminTeam, chat: () => chatView() })[t](arg);
 }
@@ -1067,6 +1118,7 @@ function filterBox() {
   const go = () => { const v = find.value; closeModal(); findSuburbs(v); };
   find.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
   const list = el("div", { style: "display:flex;flex-wrap:wrap;gap:8px;margin-top:8px" });
+  if (A.suburbs.length > 1) list.append(el("button", { className: A.suburb === ALL_SUBS ? "go mini" : "plain mini", style: "width:100%;margin:0;font-weight:800", textContent: `All loaded suburbs (${A.suburbs.length})`, onclick: () => { closeModal(); openAllSuburbs(); } }));
   for (const x of A.suburbs) list.append(el("button", { className: x.id === A.suburb ? "go mini" : "plain mini", style: "width:auto;margin:0", textContent: x.name, onclick: () => { closeModal(); openSuburb(x.id); } }));
   if (!A.suburbs.length) list.append(el("span", { className: "note", textContent: "None yet. Search above." }));
   return el("div", {},
@@ -1075,7 +1127,7 @@ function filterBox() {
     el("button", { className: "go", textContent: "Search and load", onclick: go }),
     el("label", { textContent: "Your suburbs (tap to open)" }), list,
     el("label", { textContent: "Show streets done for" }), clientSel,
-    A.suburb ? el("button", { className: "plain", style: "width:100%;margin-top:12px", textContent: "Refresh streets for this suburb (adds main road info)", onclick: async () => { closeModal(); const nm = (A.suburbs.find(x => x.id === A.suburb) || {}).name || A.suburb; await importSuburb(nm); } }) : "",
+    oneSub() ? el("button", { className: "plain", style: "width:100%;margin-top:12px", textContent: "Refresh streets for this suburb (adds main road info)", onclick: async () => { closeModal(); const nm = (A.suburbs.find(x => x.id === A.suburb) || {}).name || A.suburb; await importSuburb(nm); } }) : "",
     el("div", { className: "legend", style: "margin-top:12px" },
       el("span", {}, el("i", { className: "dot", style: "background:#E5484D" }), "Not done"),
       el("span", {}, el("i", { className: "dot", style: "background:#2FA66A" }), "Done, verified"),
@@ -1102,7 +1154,8 @@ async function adminMap() {
   $("dock").hidden = false;
   $("dock").replaceChildren(el("div", { className: "duo", style: "margin-top:0" },
     el("button", { className: "plain", textContent: "Suburb and filters", onclick: () => modal([filterBox()]) }),
-    el("button", { className: "plain", textContent: "Refresh", onclick: () => openSuburb(A.suburb) })));
+    el("button", { className: "plain", textContent: "Refresh", onclick: () => reopenMap() })),
+    el("button", { id: "btnSubSum", className: "plain", hidden: A.suburb !== ALL_SUBS, style: "width:100%;margin-top:8px", textContent: "Compare suburbs", onclick: suburbSummary }));
   const { data: mineAll } = await sb.from("jobs").select("*").eq("rider_id", me.id).eq("work_date", melbToday());
   const mine = (mineAll || []).filter(j => !j.cancelled_at);
   if (mine.length) $("dock").append(el("button", { className: "start", style: "margin-top:8px;min-height:52px;font-size:18px", textContent: "Go to my delivery job today", onclick: () => { $("tabs").hidden = true; streetLayer.clearLayers(); pinLayer.clearLayers(); extraLayer.clearLayers(); riderBoot(); } }));
@@ -1110,22 +1163,95 @@ async function adminMap() {
   if (!A.suburb) { if (A.suburbs[0]) await openSuburb(A.suburbs[0].id); else modal([filterBox()]); }
 }
 
+const aKey = s => (s.suburb_id || A.suburb) + "|" + s.key;
+function indexComps() { A.idx = {}; for (const c of A.comps) { const k = (c.suburb_id || A.suburb) + "|" + c.street_key; (A.idx[k] || (A.idx[k] = [])).push(c); } }
 async function openSuburb(id) {
-  if (!id) return; A.suburb = id;
+  if (!id) return; if (id === ALL_SUBS) return openAllSuburbs();
+  A.suburb = id; const sb0 = $("btnSubSum"); if (sb0) sb0.hidden = true;
   try {
-    const pack = await loadStreets(id); A.streets = pack.streets; drawOutline(pack.sub.outline);
-    A.comps = await fetchAll(() => sb.from("street_completions").select("id,street_key,verified,approved_by,completed_at,client,rider_id,coverage,sides").eq("suburb_id", id).order("completed_at"));
-    A.pins = await fetchAll(() => sb.from("no_junk_mail").select("id,lat,lon,street_key,created_at,rider_id").eq("suburb_id", id).eq("status", "active"));
-    A.refs = drawStreets(A.streets, adminColour, s => adminStreet(s));
+    const pack = await loadStreets(id); if (A.suburb !== id) return;
+    A.streets = pack.streets.map(s => ({ ...s, suburb_id: id })); drawOutline(pack.sub.outline);
+    A.comps = await fetchAll(() => sb.from("street_completions").select("id,street_key,suburb_id,verified,approved_by,completed_at,client,rider_id,coverage,sides").eq("suburb_id", id).order("completed_at"));
+    A.pins = await fetchAll(() => sb.from("no_junk_mail").select("id,lat,lon,street_key,suburb_id,created_at,rider_id").eq("suburb_id", id).eq("status", "active"));
+    if (A.suburb !== id) return;
+    indexComps();
+    A.refs = drawStreets(A.streets, adminColour, s => adminStreet(s), aKey);
     restyleAdmin(); liveRiders();
   } catch (e) { toast("Could not load suburb: " + e.message); }
 }
-function adminDone(key) { return A.comps.filter(c => c.street_key === key && (!A.client || c.client === A.client)); }
-function adminColour(s) { const d = adminDone(s.key); if (!d.length) return "#E5484D"; const ok = d.filter(c => c.verified || c.approved_by); if (!ok.length) return "#F08C00"; return ok.some(c => c.sides !== "one") ? "#2FA66A" : "#8FD19E"; }
+/* Every loaded suburb on one map: what is done, what is left, and which suburb is bigger. */
+async function openAllSuburbs() {
+  if (!A.suburbs.length) { modal([filterBox()]); return; }
+  A.suburb = ALL_SUBS; const sb0 = $("btnSubSum"); if (sb0) sb0.hidden = false; sizeTop();
+  toast(`Loading ${A.suburbs.length} suburbs...`, null, 20000);
+  try {
+    A.packs = A.packs || {};
+    const ids = A.suburbs.map(x => x.id), missed = [];
+    for (let i = 0; i < ids.length; i += 4) await Promise.all(ids.slice(i, i + 4).map(async id => { if (!A.packs[id]) { try { A.packs[id] = await loadStreets(id); } catch (e) { missed.push(id); } } }));
+    if (A.suburb !== ALL_SUBS) return;
+    const streets = [], outlines = [];
+    for (const id of ids) { const pk = A.packs[id]; if (!pk) continue; for (const st of pk.streets) streets.push({ ...st, suburb_id: id }); if (pk.sub && pk.sub.outline) outlines.push(...pk.sub.outline); }
+    const [comps, pins] = await Promise.all([
+      fetchAll(() => sb.from("street_completions").select("id,street_key,suburb_id,verified,approved_by,completed_at,client,rider_id,coverage,sides").in("suburb_id", ids).order("completed_at")),
+      fetchAll(() => sb.from("no_junk_mail").select("id,lat,lon,street_key,suburb_id,created_at,rider_id").in("suburb_id", ids).eq("status", "active").order("created_at"))]);
+    if (A.suburb !== ALL_SUBS) return;
+    A.streets = streets; A.comps = comps; A.pins = pins; indexComps();
+    drawOutline(outlines);
+    A.refs = drawStreets(A.streets, adminColour, s => adminStreet(s), aKey, true);
+    restyleAdmin(); liveRiders();
+    toast(missed.length ? `Could not load: ${missed.map(niceSub).join(", ")}` : `${ids.length} suburbs loaded. Zoom in to see streets.`, null, 3500);
+  } catch (e) { toast("Could not load suburbs: " + e.message); }
+}
+function suburbStats() {
+  const by = {};
+  for (const s of A.streets) {
+    const o = by[s.suburb_id] || (by[s.suburb_id] = { id: s.suburb_id, streets: 0, done: 0, part: 0, check: 0, m: 0, mDone: 0, a: 90, b: 180, c: -90, d: -180 });
+    o.streets++; o.m += +s.len_m;
+    for (const l of s.lines) for (const q of l) { if (q[0] < o.a) o.a = q[0]; if (q[0] > o.c) o.c = q[0]; if (q[1] < o.b) o.b = q[1]; if (q[1] > o.d) o.d = q[1]; }
+    const d = adminDone(s); if (!d.length) continue;
+    const full = d.some(c => c.sides !== "one"); o.mDone += +s.len_m * (full ? 1 : 0.5); if (full) o.done++; else o.part++;
+    if (!d.some(c => c.verified || c.approved_by)) o.check++;
+  }
+  return Object.values(by).map(o => ({ ...o, name: (A.suburbs.find(x => x.id === o.id) || {}).name || niceSub(o.id), pct: o.m ? Math.round(o.mDone / o.m * 100) : 0, left: o.streets - o.done }));
+}
+function suburbSummary() {
+  const rows = A.stats.slice(); let sort = "left";
+  const body = el("tbody");
+  const paint = () => {
+    rows.sort(sort === "left" ? (x, y) => y.left - x.left : sort === "size" ? (x, y) => y.streets - x.streets : sort === "done" ? (x, y) => y.done - x.done : (x, y) => x.name.localeCompare(y.name));
+    body.replaceChildren(...rows.map(r => el("tr", { style: "cursor:pointer", onclick: () => { closeModal(); openSuburb(r.id); } },
+      el("td", {}, el("b", { textContent: r.name }), el("div", { style: "height:6px;background:#EEF1F4;border-radius:3px;margin-top:4px;overflow:hidden;min-width:90px" }, el("div", { style: `height:100%;width:${r.pct}%;background:var(--green)` }))),
+      el("td", { className: "n", textContent: fmt(r.streets) }), el("td", { className: "n", textContent: fmt(r.done) }),
+      el("td", { className: "n", style: "font-weight:800;color:" + (r.left ? "#B42318" : "#1B7A47"), textContent: fmt(r.left) }), el("td", { className: "n", textContent: r.pct + "%" }))));
+  };
+  const sel = el("select"); for (const [v, t] of [["left", "Most streets left first"], ["size", "Biggest suburb first"], ["done", "Most streets done first"], ["name", "A to Z"]]) sel.append(el("option", { value: v, textContent: t }));
+  sel.onchange = () => { sort = sel.value; paint(); }; paint();
+  const T = rows.reduce((a, r) => ({ streets: a.streets + r.streets, done: a.done + r.done, left: a.left + r.left }), { streets: 0, done: 0, left: 0 });
+  modal([el("h3", { textContent: "Compare suburbs" }),
+    el("p", { className: "note", textContent: `${rows.length} suburbs${A.client ? " · " + A.client + " only" : ""} · ${fmt(T.done)} of ${fmt(T.streets)} streets done · ${fmt(T.left)} left. Tap a suburb to open it.` }),
+    sel,
+    el("div", { className: "scroll", style: "max-height:52vh;overflow:auto;margin-top:8px" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Suburb", "Streets", "Done", "Left", "%"].map((h, i) => el("th", { className: i ? "n" : "", textContent: h })))), body)),
+    el("button", { className: "close", textContent: "Close", onclick: closeModal })]);
+}
+function adminDone(s) { const d = A.idx[aKey(s)] || []; return A.client ? d.filter(c => c.client === A.client) : d; }
+function adminColour(s) { const d = adminDone(s); if (!d.length) return "#E5484D"; const ok = d.filter(c => c.verified || c.approved_by); if (!ok.length) return "#F08C00"; return ok.some(c => c.sides !== "one") ? "#2FA66A" : "#8FD19E"; }
 function restyleAdmin() {
-  for (const s of A.streets) if (A.refs[s.key]) A.refs[s.key].setStyle({ color: adminColour(s) });
+  for (const s of A.streets) { const r = A.refs[aKey(s)]; if (r) r.setStyle({ color: adminColour(s) }); }
   drawPins(A.pins, true);
-  let tot = 0, dn = 0, n = 0; for (const s of A.streets) { tot += +s.len_m; const d = adminDone(s.key); if (d.length) { const full = d.some(c => c.sides !== "one"); dn += +s.len_m * (full ? 1 : 0.5); if (full) n++; } }
+  if (A.suburb === ALL_SUBS) {
+    A.stats = suburbStats();
+    if (!labelLayer) labelLayer = L.layerGroup().addTo(map);
+    clearLabels();
+    for (const o of A.stats) L.marker([(o.a + o.c) / 2, (o.b + o.d) / 2], { icon: L.divIcon({ className: "", html: "", iconSize: [0, 0] }), interactive: false, keyboard: false }).addTo(labelLayer)
+      .bindTooltip(`${o.name} ${o.pct}% · ${fmt(o.left)} left`, { permanent: true, direction: "center", className: "subLbl" });
+    const M = A.stats.reduce((a, o) => ({ m: a.m + o.m, d: a.d + o.mDone, s: a.s + o.streets, n: a.n + o.done }), { m: 0, d: 0, s: 0, n: 0 });
+    const pctAll = M.m ? Math.round(M.d / M.m * 100) : 0;
+    $("tTitle").textContent = `All loaded suburbs${A.client ? " · " + A.client : ""}`;
+    $("tSub").textContent = `${fmt(M.n)}/${fmt(M.s)} streets done · ${fmt(M.s - M.n)} left · ${A.stats.length} suburbs`;
+    $("tBig").textContent = pctAll + "%"; $("tSmall").textContent = "of all suburbs";
+    $("barWrap").hidden = false; $("barFill").style.width = pctAll + "%"; sizeTop(); return;
+  }
+  let tot = 0, dn = 0, n = 0; for (const s of A.streets) { tot += +s.len_m; const d = adminDone(s); if (d.length) { const full = d.some(c => c.sides !== "one"); dn += +s.len_m * (full ? 1 : 0.5); if (full) n++; } }
   const pct = tot ? Math.round(dn / tot * 100) : 0;
   const name = (A.suburbs.find(x => x.id === A.suburb) || {}).name || A.suburb;
   $("tTitle").textContent = `${name}${A.client ? " · " + A.client : ""}`;
@@ -1135,8 +1261,8 @@ function restyleAdmin() {
 }
 const riderName = id => { const r = A.riders.find(x => x.id === id); return r ? ((r.full_name || "").trim().split(/\s+/)[0] || "Rider") : "Rider"; };
 function adminStreet(s) {
-  const d = adminDone(s.key), pins = A.pins.filter(p => p.street_key === s.key);
-  const body = [el("div", { textContent: `${Math.round(s.len_m)} m · ${pins.length} No Junk Mail` })];
+  const d = adminDone(s), pins = A.pins.filter(p => p.street_key === s.key && (!p.suburb_id || !s.suburb_id || p.suburb_id === s.suburb_id));
+  const body = [el("div", { textContent: `${A.suburb === ALL_SUBS ? niceSub(s.suburb_id) + " · " : ""}${Math.round(s.len_m)} m · ${pins.length} No Junk Mail` })];
   for (const c of d) {
     const ok = c.verified || c.approved_by;
     const line = el("div", { style: "margin-top:8px" },
@@ -1149,7 +1275,7 @@ function adminStreet(s) {
     body.push(line);
   }
   if (!d.length) body.push(el("div", { style: "margin-top:6px", textContent: "Not delivered yet." }));
-  openSheet(s.name, body, []);
+  openSheet(s.name, body, A.suburb === ALL_SUBS ? [el("button", { className: "plain", style: "width:100%", textContent: `Open ${niceSub(s.suburb_id)} only`, onclick: () => { closeSheet(); openSuburb(s.suburb_id); } })] : []);
 }
 async function liveRiders() {
   if (me.role === "rider" || job) return;
@@ -1175,7 +1301,7 @@ function dupFlags(pins) {
 const tm = t => new Date(t).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
 async function adminLive(isRefresh) {
   const { data: open, error } = await sb.from("shifts")
-    .select("id,rider_id,started_at,delivering_at,paused_since,paused_seconds,start_street,loaded_confirmed,jobs(id,client,suburb_id,extra_suburbs,stock_loaded)")
+    .select("id,rider_id,started_at,delivering_at,paused_since,paused_seconds,start_street,loaded_confirmed,jobs(id,client,suburb_id,extra_suburbs,stock_loaded,work_date,rider_id)")
     .is("ended_at", null).order("started_at");
   if (A.tab !== "live") return;
   const dock = $("dock"); dock.hidden = false;
@@ -1236,7 +1362,8 @@ async function adminLive(isRefresh) {
   if (!riders.length) cards.append(el("p", { className: "note", style: "margin:4px 0", textContent: "No riders working right now. Riders appear here as soon as they tap Start work." }));
   for (const r of riders) {
     const mins = r.last ? Math.round((Date.now() - Date.parse(r.last.t)) / 60000) : null;
-    const status = r.sh.paused_since ? ["Paused", "p-grey"] : mins === null ? ["Waiting for GPS", "p-grey"] : mins > 5 ? [`No signal ${mins} min`, "p-red"] : r.sh.delivering_at ? ["Delivering", "p-green"] : ["Travelling", "p-amber"];
+    const stale = isStale(r.sh, r.j.work_date);
+    const status = stale ? ["Not finished", "p-red"] : r.sh.paused_since ? ["Paused", "p-grey"] : mins === null ? ["Waiting for GPS", "p-grey"] : mins > 5 ? [`No signal ${mins} min`, "p-red"] : r.sh.delivering_at ? ["Delivering", "p-green"] : ["Travelling", "p-amber"];
     const full = r.comps.filter(c => c.sides !== "one").length, half = r.comps.length - full;
     const total = r.streets.length, pct = total ? Math.round((full + half / 2) / total * 100) : 0;
     const delivSec = r.sh.delivering_at ? Math.max(0, (Date.now() - Date.parse(r.sh.delivering_at)) / 1000 - (r.sh.paused_seconds || 0)) : 0;
@@ -1244,15 +1371,17 @@ async function adminLive(isRefresh) {
     const lastTick = r.comps.length ? Math.round((Date.now() - Math.max(...r.comps.map(c => Date.parse(c.completed_at)))) / 60000) : null;
     const dups = dupFlags(r.pins).size;
     const lines = [
-      `Clocked on ${tm(r.sh.started_at)}${r.sh.start_street ? " on " + r.sh.start_street : ""}` + (r.sh.delivering_at ? ` · Arrived ${tm(r.sh.delivering_at)} (travel ${hhmm((Date.parse(r.sh.delivering_at) - Date.parse(r.sh.started_at)) / 1000)})` : ` · Not in ${r.subs.map(niceSub).join(" / ")} yet`),
+      `Clocked on ${stale ? dayLabel(r.j.work_date) + " " : ""}${tm(r.sh.started_at)}${r.sh.start_street ? " on " + r.sh.start_street : ""}` + (r.sh.delivering_at ? ` · Arrived ${tm(r.sh.delivering_at)} (travel ${hhmm((Date.parse(r.sh.delivering_at) - Date.parse(r.sh.started_at)) / 1000)})` : ` · Not in ${r.subs.map(niceSub).join(" / ")} yet`),
       r.sh.delivering_at ? `Delivering ${hhmm(delivSec)}${pace ? ` · ${pace.toFixed(1)} streets/hr` : ""}${lastTick !== null ? ` · last street ticked ${lastTick <= 0 ? "just now" : lastTick + " min ago"}` : ""}` : `${hhmm(workedSeconds(r.sh, Date.now()))} since clocking on`,
       `Area: ${full}${half ? ` (+${half} one side)` : ""} of ${total} streets done (${pct}%) · ${Math.max(0, total - full)} to go` + (pace && total > full ? ` · about ${hhmm((total - full) / pace * 3600)} at this pace` : ""),
-      `${r.pins.length} No Junk Mail${dups ? ` (${dups} possible double taps)` : ""}${r.ridden.length ? ` · ${r.ridden.length} ridden but not ticked` : ""} · ${fmt(r.sh.loaded_confirmed ?? r.j.stock_loaded)} on bike`];
+      `${r.pins.length ? `${r.pins.length} No Junk Mail${dups ? ` (${dups} possible double taps)` : ""} · ` : ""}${r.ridden.length ? `${r.ridden.length} ridden but not ticked · ` : ""}${fmt(r.sh.loaded_confirmed ?? r.j.stock_loaded)} on bike`];
     cards.append(el("div", { style: `padding:10px 12px;border-radius:12px;margin-bottom:8px;cursor:pointer;border:2px solid ${r === sel ? "#1E6FD9" : "var(--line)"}`, onclick: () => { A.liveSel = r.sh.id; A.liveFollow = true; adminLive(); } },
       el("div", { className: "row" }, el("b", { className: "grow", textContent: `${riderName(r.sh.rider_id)} · ${r.j.client || ""}` }), el("span", { className: "pill " + status[1], textContent: status[0] })),
       el("div", { style: "font-weight:600;margin-top:4px", textContent: r.onStreet ? `On ${r.onStreet}` + (mins !== null ? ` · ${mins <= 0 ? "just now" : mins + " min ago"}` : "") : (r.last ? `Near ${r.subs.map(niceSub).join(" / ")} · ${mins} min ago` : "No location yet") }),
       el("div", { style: "height:6px;background:#EEF1F4;border-radius:3px;margin:6px 0;overflow:hidden" }, el("div", { style: `height:100%;width:${pct}%;background:var(--green)` })),
-      ...lines.map(t => el("div", { className: "note", textContent: t }))));
+      stale ? el("div", { style: "margin:6px 0;font-weight:700;color:#B42318", textContent: `Forgot to finish on ${dayLabel(r.j.work_date)}. Finish it so ${riderName(r.sh.rider_id)} can start today.` }) : "",
+      ...(stale ? lines.slice(2) : lines).map(t => el("div", { className: "note", textContent: t })),
+      el("button", { className: stale ? "danger" : "plain", style: "width:100%;margin-top:8px;min-height:44px", textContent: `Finish ${riderName(r.sh.rider_id)}'s shift`, onclick: e => { e.stopPropagation(); finishShiftModal({ ...r.j, rider_id: r.sh.rider_id }, r.sh); } })));
   }
   dock.replaceChildren(cards, el("div", { className: "legend", style: "margin-top:6px" },
     el("span", {}, el("i", { className: "dot", style: "background:#1E6FD9" }), "Trail"),
@@ -1277,6 +1406,7 @@ async function importSuburb(name, quiet) {
   if (e1) { toast(e1.message); return null; }
   const rows = Object.values(g.streets).map(s => ({ suburb_id: id, key: s.key, name: s.name, len_m: Math.round(s.len_m), lines: s.lines, road_class: s.road_class || null }));
   for (let i = 0; i < rows.length; i += 200) { const { error } = await sb.from("streets").upsert(rows.slice(i, i + 200)); if (error) { toast(error.message); return null; } }
+  if (A.packs) delete A.packs[id];
   await adminLists(); if (!quiet) { toast(`${g.name}: ${rows.length} streets saved`); openSuburb(id); }
   return id;
 }
@@ -1303,7 +1433,7 @@ function jobForm(arg) {
   for (const r of riders) rSel.append(el("option", { value: r.id, textContent: riderName(r.id) + (r.role === "rider" ? "" : ` (${r.role})`), selected: !!(arg && (arg.rider === r.id || (!arg.rider && A.jf && A.jf.rider === r.id))) }));
   const subName = id => (A.suburbs.find(x => x.id === id) || {}).name || "";
   const dl = el("datalist", { id: "subList" }); for (const x of A.suburbs) dl.append(el("option", { value: x.name }));
-  const sSel = el("input", { placeholder: "Type any suburb, e.g. Camberwell", autocomplete: "off", value: (arg && arg.suburb) || subName(A.suburb) });
+  const sSel = el("input", { placeholder: "Type any suburb, e.g. Camberwell", autocomplete: "off", value: (arg && arg.suburb) || subName(oneSub()) });
   sSel.setAttribute("list", "subList");
   const client = el("select"); const pre = (arg && arg.client) || ""; client.append(el("option", { value: "", textContent: "Choose client" })); for (const c of clientNames()) client.append(el("option", { value: c, textContent: c, selected: c === pre }));
   const extraInp = el("input", { placeholder: "e.g. Hawthorn East", autocomplete: "off" });
@@ -1407,12 +1537,25 @@ function jobStatus(s, j) { if (j && j.cancelled_at && !s) return ["Cancelled", "
 function finishShiftModal(j, s) {
   const loaded = s.loaded_confirmed ?? j.stock_loaded;
   const inp = el("input", { type: "number", inputMode: "numeric", placeholder: "e.g. 2500" }); const err = el("div", { className: "err" });
-  modal([el("h3", { textContent: `Finish ${riderName(j.rider_id)}'s shift` }), el("p", { className: "note", textContent: `Use this if the rider forgot to tap Finish day. Loaded: ${fmt(loaded)}.` }),
+  modal([el("h3", { textContent: `Finish ${riderName(j.rider_id)}'s shift` }), el("p", { className: "note", textContent: `Use this if the rider forgot to tap Finish day. Their hours stop at their last recorded movement, not now. Loaded: ${fmt(loaded)}.` }),
     el("label", { textContent: "How many were delivered?" }), inp, err,
     el("button", { className: "go", textContent: "Finish shift", onclick: async () => {
       const n = parseInt(inp.value, 10); if (isNaN(n) || n < 0 || n > loaded) { err.textContent = `Enter 0 to ${loaded}`; return; }
       const { error } = await sb.rpc("admin_end_shift", { p_shift: s.id, p_delivered: n }); if (error) { err.textContent = error.message; return; }
-      closeModal(); toast("Shift finished"); adminTab("jobs"); } }),
+      closeModal(); toast("Shift finished"); adminTab(A.tab === "live" ? "live" : "jobs"); } }),
+    el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
+}
+
+function startShiftModal(j) {
+  const inp = el("input", { type: "number", inputMode: "numeric", min: 0, value: j.stock_loaded }); const err = el("div", { className: "err" });
+  modal([el("h3", { textContent: `Start ${riderName(j.rider_id)}'s shift` }),
+    el("p", { className: "note", textContent: `${j.client} in ${jobSubs(j).map(niceSub).join(" + ")}. Use this if ${riderName(j.rider_id)} can't start it on their phone. Their GPS records once they open the app.` }),
+    el("label", { textContent: "Items loaded on the bike" }), inp, err,
+    el("button", { className: "go", textContent: "Start shift now", onclick: async () => {
+      const n = parseInt(inp.value, 10); if (isNaN(n) || n < 0 || n > 100000) { err.textContent = "Enter how many are on the bike."; return; }
+      const { error } = await sb.rpc("admin_start_shift", { p_job: j.id, p_loaded: n });
+      if (error) { err.textContent = /admin_start_shift|schema cache|PGRST202/i.test((error.message || "") + (error.code || "")) ? "One step left: run update 013 in Supabase (SQL Editor), then try again." : error.message; return; }
+      closeModal(); toast("Shift started"); adminTab("jobs"); } }),
     el("button", { className: "close", textContent: "Cancel", onclick: closeModal })]);
 }
 
@@ -1436,7 +1579,7 @@ async function jobDetail(j, info) {
     s && s.ended_at ? ["Finished", `${tm(s.ended_at)} · ${rep.delivering_hours ?? "?"} h delivering, ${rep.hours_worked ?? "?"} h total`] : null,
     s && s.ended_at ? ["Delivered", fmt((s.loaded_confirmed ?? j.stock_loaded) - (s.stock_left || 0))] : null,
     s ? ["Streets", `${rep.streets_done ?? (comps || []).length} ticked, ${rep.streets_verified ?? "?"} GPS verified`] : null,
-    s ? ["No Junk Mail", String(rep.no_junk_mail ?? 0)] : null,
+    s && rep.no_junk_mail > 0 ? ["No Junk Mail", String(rep.no_junk_mail)] : null,
     s && s.ended_at && rep.delivering_hours > 0 ? ["Speed", `${fmt(Math.round(((s.loaded_confirmed ?? j.stock_loaded) - (s.stock_left || 0)) / rep.delivering_hours))} items per hour`] : null,
     s ? ["Pauses", (pauses || []).length ? `${pauses.length} · ${Math.round(pauseMin)} min total` : "None"] : null,
     s ? ["Stopped (no pause)", stops.length ? `${stops.length} · ${Math.round(stops.reduce((a, x) => a + x.min, 0))} min total` : "None over 5 min"] : null,
@@ -1456,6 +1599,7 @@ async function jobDetail(j, info) {
     el("button", { className: "plain", textContent: "Edit", onclick: () => { closeSheet(); editJob(j, s); } }),
     el("button", { className: "plain", textContent: s && !s.ended_at ? "Watch live" : "Show on map", onclick: () => { closeSheet(); if (s && !s.ended_at) { A.liveSel = s.id; A.liveFollow = true; adminTab("live"); } else { A.suburb = j.suburb_id; adminTab("map"); } } }))];
   if (s && !s.ended_at) acts.push(el("button", { className: "plain", style: "width:100%;margin-top:8px", textContent: "Finish shift for rider", onclick: () => { closeSheet(); finishShiftModal(j, s); } }));
+  if (!s && !j.cancelled_at && j.work_date === melbToday()) acts.push(el("button", { className: "start", style: "width:100%;margin-top:8px;min-height:48px;font-size:17px", textContent: "Start shift for rider", onclick: () => { closeSheet(); startShiftModal(j); } }));
   if (!s) acts.push(el("div", { className: "duo" },
     el("button", { className: "plain", textContent: j.cancelled_at ? "Rebook on a day" : "Move (rain day)", onclick: () => { closeSheet(); changeJobModal(j, "move"); } }),
     j.cancelled_at ? el("span") : el("button", { className: "plain", style: "color:#B42318", textContent: "Cancel job", onclick: () => { closeSheet(); changeJobModal(j, "cancel"); } })));
@@ -1502,7 +1646,7 @@ function jobCard(j, info) {
   const extra = [];
   if (s && s.ended_at) extra.push(`${fmt((s.loaded_confirmed ?? j.stock_loaded) - (s.stock_left || 0))} delivered`, `${rep.delivering_hours ?? "?"} h delivering`);
   else extra.push(`${fmt(s && s.loaded_confirmed != null ? s.loaded_confirmed : j.stock_loaded)} items`);
-  if (s) extra.push(`${rep.no_junk_mail ?? 0} No Junk Mail`);
+  if (s && rep.no_junk_mail > 0) extra.push(`${rep.no_junk_mail} No Junk Mail`);
   return el("div", { style: `padding:10px 12px;border-radius:12px;margin-bottom:8px;cursor:pointer;background:#fff;border:1px solid var(--line);border-left:6px solid ${j.cancelled_at && !s ? "#ADB5BD" : clientColour(j.client)};opacity:${j.cancelled_at && !s ? .6 : 1}`, onclick: () => jobDetail(j, info) },
     el("div", { className: "row" }, el("b", { className: "grow", textContent: `${riderName(j.rider_id)} · ${jobSubs(j).map(niceSub).join(" + ")}` }), el("span", { className: "pill " + stCls, textContent: stTxt })),
     el("div", { className: "note", textContent: j.cancelled_at && !s ? `${j.client} · ${j.cancel_reason || "Cancelled"}` : `${j.client} · ${extra.join(" · ")}` }),
@@ -1794,7 +1938,7 @@ async function adminReports() {
   };
   days.onchange = paintSpeed; speedBox.append(days, speedOut); paintSpeed();
 
-  let sub = A.suburb || "";
+  let sub = oneSub() || "";
   const b2 = el("div", { className: "box2" }, el("h3", { textContent: "No Junk Mail by suburb and street" }));
   const allPins = await fetchAll(() => sb.from("no_junk_mail").select("suburb_id").eq("status", "active")).catch(() => []);
   const bySub = {}; for (const p of allPins) bySub[p.suburb_id] = (bySub[p.suburb_id] || 0) + 1;
@@ -1851,6 +1995,10 @@ async function adminTeam() {
       (() => { const c = el("input", { type: "checkbox", style: "width:24px;min-height:24px" }); sb.from("app_settings").select("value").eq("key", "team_board").maybeSingle().then(({ data }) => { c.checked = !!(data && data.value === true); });
         c.onchange = async () => { const { error } = await sb.from("app_settings").upsert({ key: "team_board", value: c.checked }); toast(error ? error.message : c.checked ? "Team board on for riders" : "Team board off"); }; return c; })(),
       "Show the team board to riders"),
+    el("label", { style: "display:flex;gap:10px;align-items:center;font-size:16px;color:var(--ink);margin:4px 0 12px" },
+      (() => { const c = el("input", { type: "checkbox", style: "width:24px;min-height:24px" }); sb.from("app_settings").select("value").eq("key", "njm_button").maybeSingle().then(({ data }) => { c.checked = !!(data && data.value === true); });
+        c.onchange = async () => { const { error } = await sb.from("app_settings").upsert({ key: "njm_button", value: c.checked }); toast(error ? error.message : c.checked ? "Riders will see the No Junk Mail button" : "No Junk Mail button hidden for riders"); }; return c; })(),
+      "Riders record No Junk Mail letterboxes (shows the red button)"),
     el("p", { className: "note", textContent: "Create logins in Supabase: Authentication, Users, Add user. They appear here as Pending. Type their name (shown across the app) and set their role to switch them on. Only the owner can make admins." }));
   const tb = el("tbody");
   for (const p of A.riders) {
